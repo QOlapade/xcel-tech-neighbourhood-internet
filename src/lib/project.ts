@@ -4,9 +4,9 @@ export const project = {
   product: "Xcel Tech Neighbourhood Internet",
   brand: "Xcel Tech",
   operator: "Excel Palace Global Concept",
-  job: "P2-DEV-02",
-  stage: "local development: database schema, ledger and trial-state contract (not deployed, no live payments, no network access control)",
-  appVersion: "0.2.0",
+  job: "P2-DEV-03",
+  stage: "local development: customer portal registration, dev-stub phone OTP and two-device limit (not deployed, no SMS provider, no live payments, no network access control)",
+  appVersion: "0.3.0",
   dataModelVersion: "1.1",
 } as const;
 

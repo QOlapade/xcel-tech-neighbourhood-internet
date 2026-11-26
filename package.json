@@ -1,9 +1,9 @@
 {
   "name": "xcel-tech-neighbourhood-internet",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Xcel Tech Neighbourhood Internet (operated by Excel Palace Global Concept). Local development only: P2-DEV-02 database schema, ledger and trial-state contract. Not for deployment.",
+  "description": "Xcel Tech Neighbourhood Internet (operated by Excel Palace Global Concept). Local development only: P2-DEV-03 customer portal registration, dev-stub OTP and two-device limit on the P2-DEV-02 database contract. Not for deployment.",
   "scripts": {
     "dev": "next dev -p 3000",
     "build": "next build",
@@ -15,19 +15,20 @@
     "db:seed": "node scripts/db.ts seed",
     "db:reset": "node scripts/db.ts reset",
     "db:status": "node scripts/db.ts status",
-    "test": "node --test --test-reporter=spec \"tests/**/*.test.ts\""
+    "test": "node --test --test-reporter=spec \"tests/**/*.test.ts\"",
+    "walkthrough:p2dev03": "node scripts/walkthrough-p2-dev-03.ts"
   },
   "engines": {
     "node": ">=22.18"
   },
   "dependencies": {
+    "@electric-sql/pglite": "0.6.0",
     "next": "16.4.6",
     "pg": "8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.6.0",
     "@electric-sql/pglite-socket": "0.3.0",
     "@types/node": "22.20.7",
     "@types/pg": "8.23.1",

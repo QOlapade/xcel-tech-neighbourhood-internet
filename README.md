@@ -6,10 +6,11 @@ This repository is in local development. It contains:
 
 - the written architecture (P2-DEV-01)
 - the **Version 1.1 PostgreSQL schema (20 tables), typed database / ledger / trial-state contract and its test suite (P2-DEV-02)**
+- **the customer portal at `/portal` (P2-DEV-03): Xcel Tech branded, mobile-first registration with phone OTP through a development stub, a two-device limit with logged third-device rejection, and the trial-eligibility display**
 - a hardware discovery checklist
-- a local Next.js + TypeScript placeholder app with a Node.js health API
+- a local Next.js + TypeScript app with a Node.js health API (`/`, `/dashboard`, `/packages`, `/admin` are still labelled placeholders)
 
-> **Private local development only.** Nothing here is deployed or published. The app does not collect phone numbers, take payments or control network access. Package data is labelled **ILLUSTRATIVE FIXTURES ONLY**: these are not approved tariffs and carry no prices. The header is a labelled placeholder, not the Xcel Tech brand kit. Nothing has been installed on the Dell OptiPlex 3050.
+> **Private local development only.** Nothing here is deployed or published. **No SMS is ever sent:** the only OTP provider is a local development stub that shows its code on screen. The app takes no payments and controls no network access (registering a device does not switch on internet or start the trial clock). Portal text marked **[Draft placeholder copy]** waits for Bola's sign-off. Package data is labelled **ILLUSTRATIVE FIXTURES ONLY**: these are not approved tariffs and carry no prices. Nothing has been installed on the Dell OptiPlex 3050.
 
 ## Contents
 
@@ -18,6 +19,13 @@ This repository is in local development. It contains:
 | `docs/ARCHITECTURE.md` | Architecture for sign-off: customer journey, requirements, data model, trial state machine, payments, Omada/FreeRADIUS split, Proxmox layout, VLANs, gates, env vars, open decisions |
 | `docs/SCHEMA-P2-DEV-02.md` | **Schema reference**: every column of all 20 tables, constraints and triggers, the trial-state contract, and the D1–D8 defaults used |
 | `docs/VERIFICATION-P2-DEV-02.md` | P2-DEV-02 verification output |
+| `docs/PORTAL-P2-DEV-03.md` | **Portal reference**: flow, API routes, OTP interface and stub, phone/MAC rules, two-device limit, D5 replacement hook, defaults to confirm, screenshot steps |
+| `docs/VERIFICATION-P2-DEV-03.md` | P2-DEV-03 verification output |
+| `src/otp/` | Provider-independent OTP interface, `DevStubOtpProvider`, DB-backed hashed OTP issue / verify |
+| `src/portal/` | Portal HTTP handlers, phone / MAC normalisation, session cookie, trial-eligibility read model, D5 replacement hook (not activated), server DB singleton |
+| `src/app/portal/`, `src/app/api/portal/` | `/portal` page (client) and route handlers `register`, `verify-otp`, `status`, `devices`, `session` |
+| `public/brand/xceltech/` | Unchanged copies of Tola's kit files used by the portal (logo SVGs, fonts + OFL, favicons) with `SHA256SUMS` |
+| `scripts/walkthrough-p2-dev-03.ts` | `npm run walkthrough:p2dev03`: scripted register -> verify -> device 1 -> device 2 -> reject device 3 |
 | `docs/HARDWARE-DISCOVERY-CHECKLIST.md` | Read-only discovery commands (from the share, plus labelled extras) and a blank capture table |
 | `db/migrations/0001…0010_*.sql` | PostgreSQL migrations for the Version 1.1 modules (20 tables) |
 | `db/seeds/001_illustrative_fixtures.sql` | Illustrative fixture packages, not sellable and unpriced, plus the existing EAP110 Outdoor record |
@@ -25,8 +33,8 @@ This repository is in local development. It contains:
 | `tests/` | `npm test` suite (Node's built-in test runner, fresh in-memory PostgreSQL per file) |
 | `scripts/db.ts` | `db:migrate`, `db:seed`, `db:reset`, `db:status` |
 | `scripts/validate-sql.ts` | `db:validate`: raw-SQL invariant checks on a throwaway in-memory database |
-| `scripts/smoke.sh` | Starts the built app, checks HTTP 200 on every route, then stops it |
-| `src/app/` | Placeholder screens (`/`, `/portal`, `/dashboard`, `/packages`, `/admin`) and `GET /api/health` |
+| `scripts/smoke.sh` | Starts the built app, checks HTTP 200 on every route, runs the portal walkthrough over real HTTP, then stops it |
+| `src/app/(placeholder)/` | Placeholder screens (`/`, `/dashboard`, `/packages`, `/admin`) with neutral developer chrome |
 | `.env.example` | Environment variable **names only** |
 
 ## Setup
@@ -37,15 +45,16 @@ Requirements: Node.js 22.18 or later (TypeScript scripts and tests run with Node
 cd /workspace/xcel-tech-neighbourhood-internet
 npm ci                 # or: npm install
 npm run typecheck      # tsc --noEmit
-npm test               # schema + contract tests (in-memory PostgreSQL)
+npm test               # schema, contract and portal tests (in-memory PostgreSQL)
 npm run db:validate    # raw-SQL invariant checks
+npm run walkthrough:p2dev03   # scripted portal walkthrough on a fresh in-memory database
 npm run build          # next build
 npm run start          # http://localhost:3000  (Ctrl+C to stop)
 # or, for development with reload:
 npm run dev            # http://localhost:3000
 ```
 
-Automated check (build first). This starts the server, checks every route returns HTTP 200, and stops the server again:
+Automated check (build first). This starts the server on a throwaway database, checks every route returns HTTP 200, runs the portal walkthrough over HTTP, and stops the server again:
 
 ```bash
 npm run build && npm run smoke
@@ -55,7 +64,29 @@ Health endpoint:
 
 ```bash
 curl -s http://localhost:3000/api/health
-# {"status":"ok","service":"Xcel Tech Neighbourhood Internet", ..., "job":"P2-DEV-02", "dataModel":{"version":"1.1","moduleGroups":10,"tableCount":20,...}}
+# {"status":"ok","service":"Xcel Tech Neighbourhood Internet", ..., "job":"P2-DEV-03", "dataModel":{"version":"1.1","moduleGroups":10,"tableCount":20,...}}
+```
+
+## Customer portal (P2-DEV-03)
+
+Full reference: **[`docs/PORTAL-P2-DEV-03.md`](docs/PORTAL-P2-DEV-03.md)**.
+
+```bash
+npm run dev            # then open http://localhost:3000/portal (narrow viewport, e.g. 390x844)
+```
+
+1. Enter a mobile number (Nigerian `0803 123 4567` / `+234…`, or another `+` E.164 number). Use a fictional test number such as `0800 000 0001`.
+2. **DEV STUB OTP:** no SMS is sent. The 6-digit code is shown on screen in a dark "DEV STUB" box and printed in the server log (`[otp:dev_stub] NO SMS SENT…`).
+3. After verification the account is created (or signed in, if that number already has one) and the first 60-minute trial eligibility is shown. The trial does not start and no internet is switched on.
+4. Add device 1 and device 2 (a random test MAC is pre-filled). The third device is refused with **"Maximum 2 devices reached"** (HTTP 409) and logged in `device_events` as `third_device_rejected`.
+
+State persists across requests and restarts in `.data/pglite` (or `DATABASE_URL`). PGlite is single-process: **stop the dev server before `npm run db:reset`**, and use `npm run db:reset` or `rm -rf .data` to start the walkthrough from an empty database. `Sign out (restart walkthrough)` on the page clears only the session cookie.
+
+Under `npm run start` (NODE_ENV=production) the OTP stub is disabled unless `OTP_DEV_STUB_EXPOSE_CODE=1`, and `CUSTOMER_SESSION_SECRET` must be set. For a LOCAL production-mode run only:
+
+```bash
+OTP_DEV_STUB_EXPOSE_CODE=1 PORTAL_INSECURE_COOKIES=1 \
+CUSTOMER_SESSION_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')" npm run start
 ```
 
 ## Database
@@ -91,11 +122,11 @@ npm run db:reset       # drop everything in schema public, then migrate + seed
 ### Tests
 
 ```bash
-npm test               # 28 tests; every file starts from a fresh in-memory database
+npm test               # 54 tests (28 P2-DEV-02 + 26 P2-DEV-03); every file starts from a fresh in-memory database
 npm run db:validate    # schema-level checks with raw SQL (bypassing the TypeScript contract)
 ```
 
-The suite covers: clean migrations (all 20 tables); fixture labelling; duplicate payment reference rejected; unverified payments cannot credit; duplicate webhooks cannot double-credit; settled payments append-only and reversals as new rows; transactional rollback of crediting; every trial state represented and transitioned deterministically; payments never issue a trial (a later trial only after a paid allowance is exhausted); third device rejected; and the node-postgres (`DATABASE_URL`) path over the PostgreSQL wire protocol.
+The suite covers: clean migrations (all 20 tables); fixture labelling; duplicate payment reference rejected; unverified payments cannot credit; duplicate webhooks cannot double-credit; settled payments append-only and reversals as new rows; transactional rollback of crediting; every trial state represented and transitioned deterministically; payments never issue a trial (a later trial only after a paid allowance is exhausted); third device rejected; and the node-postgres (`DATABASE_URL`) path over the PostgreSQL wire protocol. P2-DEV-03 adds: phone and MAC normalisation; OTP provider selection (only the dev stub, refused under production without opt-in); hashed OTP storage, expiry, attempt lock-out, resend cooldown; the portal HTTP walkthrough (register -> verify -> device 1 -> device 2 -> device 3 rejected with 409 and a `device_events` row -> trial eligibility); one verified number per account; session cookie tamper checks; the unactivated D5 hook; and byte-identical brand assets. `fetch` is trapped during portal tests so any network call fails the suite.
 
 ### Migration files
 
@@ -114,17 +145,17 @@ The suite covers: clean migrations (all 20 tables); fixture labelling; duplicate
 
 ## Environment variables
 
-`.env.example` lists the names. **Every value is blank and is pending Quadri's account or spend approval.** The placeholder app needs none of them. Copy the file to `.env.local` for local work; `.gitignore` excludes every `.env*` file except `.env.example`.
+`.env.example` lists the names. **Every value is blank and is pending Quadri's account or spend approval.** `npm run dev` needs none of them. Copy the file to `.env.local` for local work; `.gitignore` excludes every `.env*` file except `.env.example`.
 
 | Group | Variables |
 |---|---|
-| Database | `DATABASE_URL` |
+| Database | `DATABASE_URL`, `PGLITE_DATA_DIR` |
 | Payments (Paystack test mode only) | `PAYMENT_PROVIDER`, `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_CALLBACK_URL` |
-| OTP (provider TBD) | `OTP_PROVIDER`, `OTP_PROVIDER_API_KEY`, `OTP_SENDER_ID` |
+| OTP (provider TBD) | `OTP_PROVIDER` (blank = `dev_stub`, the only implementation), `OTP_DEV_STUB_EXPOSE_CODE` (local production-mode runs only), `OTP_PROVIDER_API_KEY`, `OTP_SENDER_ID` (unused until a provider is approved) |
 | Domain | `PUBLIC_PORTAL_URL`, `ADMIN_PORTAL_URL` |
 | RADIUS / Controller | `RADIUS_SHARED_SECRET`, `RADIUS_DYNAUTH_PORT`, `OMADA_CONTROLLER_URL`, `OMADA_CONTROLLER_CLIENT_ID`, `OMADA_CONTROLLER_CLIENT_SECRET` |
 | Jobs | `REDIS_URL` |
-| Sessions / admin | `ADMIN_SESSION_SECRET`, `CUSTOMER_SESSION_SECRET` |
+| Sessions / admin | `ADMIN_SESSION_SECRET`, `CUSTOMER_SESSION_SECRET` (required under production; random per process in dev), `PORTAL_INSECURE_COOKIES` (plain-http LAN testing only) |
 
 ## Hardware discovery commands (from the share)
 
@@ -148,4 +179,5 @@ Also record whether the Omada Controller is installed on this Dell, on another c
 - Do not present fixture packages as real offers, and do not add prices until Quadri approves them.
 - Do not grant access from a browser redirect. Payments are verified on the server only.
 - A payment never issues a trial.
-- Do not apply the brand kit or a logo here until Tola provides it for this service.
+- Use Tola's Xcel Tech kit files unchanged (`public/brand/xceltech/`, checked by `SHA256SUMS` and `npm test`). Do not redraw, recolour or re-letter the logo.
+- Do not add a real SMS provider, or send SMS, without Quadri's spend approval. No device-replacement policy (D5) until Quadri approves one.

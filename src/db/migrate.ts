@@ -3,11 +3,21 @@
 // SHA-256 checksum, so re-running is a no-op and an edited, already-applied file is
 // refused instead of silently drifting.
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "./client.ts";
 
-const ROOT = join(import.meta.dirname, "..", "..");
+// Repo root: next to this file under Node (scripts, tests); the working directory inside a
+// Next.js server bundle, where import.meta.dirname does not point at the source tree.
+function repoRoot(): string {
+  const here = import.meta.dirname;
+  if (here) {
+    const candidate = join(here, "..", "..");
+    if (existsSync(join(candidate, "db", "migrations"))) return candidate;
+  }
+  return process.cwd();
+}
+const ROOT = repoRoot();
 export const MIGRATIONS_DIR = join(ROOT, "db", "migrations");
 export const SEEDS_DIR = join(ROOT, "db", "seeds");
 

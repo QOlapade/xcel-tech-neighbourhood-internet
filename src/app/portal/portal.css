@@ -1,0 +1,144 @@
+/* Xcel Tech customer portal. Colours, type and logo files are from Tola's Signet brand kit
+   (/workspace/brand/xceltech, copied unchanged into public/brand/xceltech/).
+   Oxblood #6E1A28 primary/CTA, Gold #C6A35A accent only (never text on light grounds),
+   Ivory #F3EBE1, Ink #1A1210 body text, Paper #FAF6F1 page ground.
+   Cinzel Bold for short display lines; Source Sans 3 for body and UI. */
+@font-face { font-family: "Cinzel"; font-weight: 700; font-display: swap;
+  src: url("/brand/xceltech/fonts/Cinzel-Bold.ttf") format("truetype"); }
+@font-face { font-family: "Source Sans 3"; font-weight: 400; font-display: swap;
+  src: url("/brand/xceltech/fonts/SourceSans3-Regular.ttf") format("truetype"); }
+@font-face { font-family: "Source Sans 3"; font-weight: 500; font-display: swap;
+  src: url("/brand/xceltech/fonts/SourceSans3-Medium.ttf") format("truetype"); }
+@font-face { font-family: "Source Sans 3"; font-weight: 600; font-display: swap;
+  src: url("/brand/xceltech/fonts/SourceSans3-Semibold.ttf") format("truetype"); }
+@font-face { font-family: "Source Sans 3"; font-weight: 700; font-display: swap;
+  src: url("/brand/xceltech/fonts/SourceSans3-Bold.ttf") format("truetype"); }
+
+.xt {
+  --oxblood: #6E1A28; --gold: #C6A35A; --ivory: #F3EBE1; --ink: #1A1210; --paper: #FAF6F1;
+  --oxblood-soft: #8B535A; --line: #E4D8CA; --gold-soft: #F3E6C8;
+  min-height: 100vh; min-height: 100dvh;
+  background: var(--paper); color: var(--ink);
+  font-family: "Source Sans 3", system-ui, sans-serif; font-size: 16px; line-height: 1.5;
+  overflow-x: hidden;
+}
+.xt *, .xt *::before, .xt *::after { box-sizing: border-box; }
+
+.xt-devbar {
+  background: var(--ink); color: var(--ivory); font-size: 12px; line-height: 1.35;
+  padding: 6px 16px; text-align: center; letter-spacing: 0.01em;
+}
+.xt-devbar strong { color: var(--gold); font-weight: 600; }
+
+.xt-header { background: var(--ivory); border-bottom: 3px solid var(--gold); }
+.xt-header-inner {
+  max-width: 480px; margin: 0 auto; padding: 14px 20px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.xt-logo { display: block; width: 168px; height: auto; }
+.xt-pill {
+  font-size: 12px; font-weight: 600; color: var(--oxblood); border: 1px solid var(--oxblood);
+  border-radius: 999px; padding: 2px 10px; white-space: nowrap;
+}
+
+.xt-main { max-width: 480px; margin: 0 auto; padding: 20px 16px 32px; }
+
+.xt-hero { padding: 4px 4px 16px; }
+.xt-hero h1 {
+  font-family: "Cinzel", serif; font-weight: 700; color: var(--oxblood);
+  font-size: 26px; line-height: 1.15; letter-spacing: 0.02em; margin: 6px 0 8px;
+}
+.xt-hero p { margin: 0; color: var(--ink); font-size: 17px; }
+.xt-draft {
+  display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+  color: var(--oxblood); background: var(--gold-soft); border: 1px dashed var(--oxblood-soft);
+  border-radius: 4px; padding: 1px 6px; vertical-align: middle;
+}
+
+.xt-steps { display: flex; gap: 6px; margin: 4px 4px 16px; padding: 0; list-style: none; }
+.xt-steps li {
+  flex: 1; min-width: 0; text-align: center; font-size: 12px; font-weight: 600; color: var(--oxblood-soft);
+  border-top: 3px solid var(--line); padding-top: 6px;
+}
+.xt-steps li[data-state="current"] { color: var(--oxblood); border-top-color: var(--oxblood); }
+.xt-steps li[data-state="done"] { color: var(--oxblood); border-top-color: var(--gold); }
+
+.xt-card {
+  background: #fff; border: 1px solid var(--line); border-radius: 14px;
+  padding: 18px 16px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(26, 18, 16, 0.05);
+}
+.xt-card h2 { font-size: 19px; font-weight: 700; color: var(--oxblood); margin: 0 0 4px; line-height: 1.25; }
+.xt-card > p, .xt-muted { margin: 0 0 12px; color: #4A3B37; font-size: 15px; }
+.xt-label { display: block; font-weight: 600; font-size: 15px; margin: 10px 0 6px; }
+.xt-input {
+  width: 100%; font: inherit; font-size: 18px; color: var(--ink); background: var(--paper);
+  border: 1.5px solid #CDBFB1; border-radius: 10px; padding: 12px 14px; min-height: 48px;
+}
+.xt-input:focus { outline: 3px solid rgba(198, 163, 90, 0.55); outline-offset: 1px; border-color: var(--oxblood); }
+.xt-input-code { letter-spacing: 0.35em; font-weight: 600; text-align: center; font-size: 22px; }
+.xt-hint { font-size: 13px; color: #6B5A55; margin: 6px 0 0; }
+
+.xt-btn {
+  display: block; width: 100%; margin-top: 14px; min-height: 48px; border-radius: 10px; border: 0;
+  background: var(--oxblood); color: #fff; font: inherit; font-weight: 600; font-size: 17px; cursor: pointer;
+}
+.xt-btn:hover { background: #5A1420; }
+.xt-btn:disabled { opacity: 0.6; cursor: progress; }
+.xt-btn-ghost {
+  background: transparent; color: var(--oxblood); border: 1.5px solid var(--oxblood);
+}
+.xt-btn-ghost:hover { background: var(--ivory); }
+.xt-link {
+  background: none; border: 0; padding: 0; font: inherit; font-size: 14px; color: var(--oxblood);
+  text-decoration: underline; cursor: pointer;
+}
+
+.xt-alert { border-radius: 10px; padding: 12px 14px; margin: 12px 0 0; font-size: 15px; }
+.xt-alert strong { display: block; margin-bottom: 2px; }
+.xt-alert-error { background: #FBEDEE; border: 1.5px solid var(--oxblood); color: var(--oxblood); }
+.xt-alert-ok { background: var(--ivory); border: 1px solid var(--line); color: var(--ink); }
+.xt-alert-dev { background: var(--ink); color: var(--ivory); border: 0; }
+.xt-alert-dev strong { color: var(--gold); }
+.xt-devcode { font-family: ui-monospace, Menlo, monospace; font-size: 24px; letter-spacing: 0.2em; color: #fff; }
+
+.xt-account { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.xt-verified { font-size: 13px; font-weight: 600; color: var(--oxblood); }
+
+.xt-trial { background: var(--oxblood); color: var(--ivory); border: 0; }
+.xt-trial h2 { color: #fff; }
+.xt-trial .xt-kicker { color: var(--gold); font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.xt-trial p { color: var(--ivory); margin: 0 0 8px; font-size: 15px; }
+.xt-trial .xt-draft { background: rgba(198, 163, 90, 0.2); color: var(--gold); border-color: var(--gold); }
+.xt-trial-minutes { font-family: "Cinzel", serif; font-weight: 700; font-size: 34px; color: #fff; line-height: 1; }
+.xt-trial-minutes small { font-family: "Source Sans 3", sans-serif; font-size: 15px; font-weight: 500; color: var(--ivory); margin-left: 6px; }
+.xt-note { font-size: 13px; color: var(--gold-soft); border-top: 1px solid rgba(243, 235, 225, 0.25); padding-top: 8px; margin-top: 10px; }
+
+.xt-count { display: flex; align-items: baseline; gap: 8px; margin: 0 0 10px; }
+.xt-count b { font-size: 22px; color: var(--oxblood); }
+.xt-slots { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.xt-slot {
+  display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 12px; background: var(--paper); min-width: 0;
+}
+.xt-slot-n {
+  flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+  font-weight: 700; font-size: 14px; background: var(--oxblood); color: #fff;
+}
+.xt-slot[data-empty="true"] .xt-slot-n { background: var(--line); color: var(--oxblood-soft); }
+.xt-slot-body { min-width: 0; }
+.xt-slot-body strong { display: block; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xt-slot-body span { font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: #6B5A55; word-break: break-all; }
+
+.xt-row { display: flex; gap: 8px; align-items: stretch; }
+.xt-row .xt-input { flex: 1; min-width: 0; font-size: 16px; font-family: ui-monospace, Menlo, monospace; }
+.xt-row .xt-btn { width: auto; margin-top: 0; padding: 0 14px; font-size: 14px; flex: none; }
+
+.xt-log { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+.xt-log li { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.xt-log li:last-child { border-bottom: 0; }
+.xt-log code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.xt-log [data-type="third_device_rejected"] code { color: var(--oxblood); font-weight: 700; }
+.xt-log time { color: #6B5A55; flex: none; }
+
+.xt-footer { max-width: 480px; margin: 0 auto; padding: 0 20px 28px; font-size: 13px; color: #6B5A55; text-align: center; }
+.xt-footer p { margin: 4px 0; }
