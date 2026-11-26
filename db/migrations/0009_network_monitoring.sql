@@ -1,7 +1,6 @@
 -- 0009_network_monitoring.sql — Network + Monitoring modules:
--- access_points, network_events, usage_records, service_health. DRAFT.
+-- access_points, network_events, usage_records, service_health.
 
-BEGIN;
 
 -- Inventory of Omada access points. Hardware revision and firmware stay NULL until
 -- recorded during hardware discovery; nothing is assumed. Known from the share:
@@ -84,4 +83,3 @@ CREATE TABLE service_health (
 );
 CREATE INDEX service_health_latest_idx ON service_health (service, checked_at DESC);
 
-COMMIT;

@@ -1,27 +1,36 @@
 {
   "name": "xcel-tech-neighbourhood-internet",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Xcel Tech Neighbourhood Internet (operated by Excel Palace Global Concept). P2-DEV-01 local placeholder bootstrap. Not for deployment.",
+  "type": "module",
+  "description": "Xcel Tech Neighbourhood Internet (operated by Excel Palace Global Concept). Local development only: P2-DEV-02 database schema, ledger and trial-state contract. Not for deployment.",
   "scripts": {
     "dev": "next dev -p 3000",
     "build": "next build",
     "start": "next start -p 3000",
     "typecheck": "tsc --noEmit",
-    "db:validate": "node scripts/validate-sql.mjs",
-    "smoke": "bash scripts/smoke.sh"
+    "db:validate": "node scripts/validate-sql.ts",
+    "smoke": "bash scripts/smoke.sh",
+    "db:migrate": "node scripts/db.ts migrate",
+    "db:seed": "node scripts/db.ts seed",
+    "db:reset": "node scripts/db.ts reset",
+    "db:status": "node scripts/db.ts status",
+    "test": "node --test --test-reporter=spec \"tests/**/*.test.ts\""
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.18"
   },
   "dependencies": {
     "next": "16.4.6",
+    "pg": "8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "0.6.0",
+    "@electric-sql/pglite-socket": "0.3.0",
     "@types/node": "22.20.7",
+    "@types/pg": "8.23.1",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "typescript": "5.9.3"

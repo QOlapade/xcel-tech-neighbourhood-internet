@@ -1,11 +1,13 @@
 -- 0001_foundation.sql
--- Xcel Tech Neighbourhood Internet, Version 1.1 data modules. DRAFT (P2-DEV-01).
--- Target: local PostgreSQL (>= 13; gen_random_uuid() is built in). Not applied to any
--- production or shared database. Final review and tests belong to P2-DEV-02.
+-- Xcel Tech Neighbourhood Internet, Version 1.1 data modules.
+-- Target: PostgreSQL >= 13 (gen_random_uuid() is built in). Default host is a LOCAL
+-- PostgreSQL (decision D3); tests and zero-setup development use PGlite.
+--
+-- Migration files contain no BEGIN/COMMIT: the runner (src/db/migrate.ts) applies each
+-- file inside its own transaction and records it in schema_migrations. With psql, use
+-- `psql -1 -v ON_ERROR_STOP=1 -f <file>` so each file is also atomic.
 --
 -- Shared helpers used by later migrations.
-
-BEGIN;
 
 -- Keeps updated_at current on mutable tables.
 CREATE OR REPLACE FUNCTION set_updated_at() RETURNS trigger
@@ -27,4 +29,3 @@ BEGIN
 END;
 $$;
 
-COMMIT;

@@ -1,6 +1,5 @@
--- 0003_devices.sql — Device management module: registered_devices, device_events. DRAFT.
+-- 0003_devices.sql — Device management module: registered_devices, device_events.
 
-BEGIN;
 
 -- Maximum two registered devices per account, enforced by the database:
 -- slot must be 1 or 2, and only one ACTIVE device may hold each slot.
@@ -29,6 +28,25 @@ CREATE UNIQUE INDEX registered_devices_one_active_per_slot
 CREATE UNIQUE INDEX registered_devices_active_mac
   ON registered_devices (mac_address) WHERE status = 'active';
 
+-- Hard limit: at most 2 ACTIVE devices per customer. Raised with a stable message so the
+-- application can map it to "third device rejected". The partial unique index above is
+-- the concurrency backstop if two inserts race.
+CREATE OR REPLACE FUNCTION registered_devices_enforce_limit() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.status = 'active' AND (TG_OP = 'INSERT' OR OLD.status <> 'active') THEN
+    IF (SELECT count(*) FROM registered_devices
+         WHERE customer_id = NEW.customer_id AND status = 'active' AND id <> NEW.id) >= 2 THEN
+      RAISE EXCEPTION 'device_limit_reached: customer % already has 2 active devices', NEW.customer_id
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER registered_devices_enforce_limit BEFORE INSERT OR UPDATE ON registered_devices
+  FOR EACH ROW EXECUTE FUNCTION registered_devices_enforce_limit();
+
 -- Append-only device history, including rejected third-device attempts.
 CREATE TABLE device_events (
   id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -45,4 +63,3 @@ CREATE INDEX device_events_customer_idx ON device_events (customer_id, occurred_
 CREATE TRIGGER device_events_append_only BEFORE UPDATE OR DELETE ON device_events
   FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
 
-COMMIT;

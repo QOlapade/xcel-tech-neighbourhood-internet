@@ -150,7 +150,7 @@ The stack below applies unless Quadri signs off a different one.
 
 ## 5. Data model (Version 1.1, 20 tables)
 
-Draft SQL is in `db/migrations/0001…0010`, and illustrative seed data is in `db/seeds/001_illustrative_fixtures.sql`. The schema follows the Version 1.1 module list. The Version 1.0 concept of `purchases` is covered by `payment_transactions` (kind `charge`) together with the `entitlements` row that a verified charge creates, so no separate table is needed.
+The SQL is in `db/migrations/0001…0010`, finalised and tested in P2-DEV-02 (full column reference: `docs/SCHEMA-P2-DEV-02.md`). Illustrative seed data is in `db/seeds/001_illustrative_fixtures.sql`. The schema follows the Version 1.1 module list. The Version 1.0 concept of `purchases` is covered by `payment_transactions` (kind `charge`) together with the `entitlements` row that a verified charge creates, so no separate table is needed.
 
 | Module | Table | Purpose and key constraints |
 |---|---|---|
@@ -175,7 +175,7 @@ Draft SQL is in `db/migrations/0001…0010`, and illustrative seed data is in `d
 | Administration | `admin_users` | Hashed passwords, roles, MFA fields (method is an open decision) |
 | | `audit_logs` | Append-only admin, financial and system audit trail |
 
-`npm run db:validate` applies every migration and the seed to a throwaway in-memory PostgreSQL (PGlite). It then checks that duplicate references, a third device, an unverified "success", edits to settled payments or ledger rows, double credits, trials linked to payments, and early "later trials" are all rejected. This is a smoke check. The full schema test suite belongs to P2-DEV-02.
+`npm run db:validate` applies every migration and the seed to a throwaway in-memory PostgreSQL (PGlite). It then checks that duplicate references, a third device, an unverified "success", edits to settled payments or ledger rows, double credits, trials linked to payments, and early "later trials" are all rejected. The full schema and contract test suite (`npm test`) was added in P2-DEV-02.
 
 ## 6. Trial and entitlement state machine
 

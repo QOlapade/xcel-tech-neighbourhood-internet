@@ -1,6 +1,5 @@
--- 0006_entitlements.sql — Billing module: entitlements, entitlement_ledger. DRAFT.
+-- 0006_entitlements.sql — Billing module: entitlements, entitlement_ledger.
 
-BEGIN;
 
 -- An entitlement is one usable allowance on an account: either a PAID package or a
 -- TRIAL cycle, never both. Both registered devices draw on the same entitlement.
@@ -31,7 +30,10 @@ CREATE TABLE entitlements (
   created_at              timestamptz NOT NULL DEFAULT now(),
   updated_at              timestamptz NOT NULL DEFAULT now(),
   CHECK (time_allowance_seconds IS NOT NULL OR data_allowance_bytes IS NOT NULL),
-  CHECK (
+  -- Usage can never exceed the allowance (both devices share one balance).
+  CONSTRAINT entitlements_time_within_allowance CHECK (time_allowance_seconds IS NULL OR time_used_seconds <= time_allowance_seconds),
+  CONSTRAINT entitlements_data_within_allowance CHECK (data_allowance_bytes  IS NULL OR data_used_bytes  <= data_allowance_bytes),
+  CONSTRAINT entitlements_paid_xor_trial CHECK (
     (source_type = 'paid'  AND payment_transaction_id IS NOT NULL AND trial_cycle_id IS NULL
                            AND package_id IS NOT NULL AND valid_until IS NOT NULL) OR
     (source_type = 'trial' AND trial_cycle_id IS NOT NULL AND payment_transaction_id IS NULL
@@ -96,4 +98,24 @@ CREATE INDEX entitlement_ledger_entitlement_idx ON entitlement_ledger (entitleme
 CREATE TRIGGER entitlement_ledger_append_only BEFORE UPDATE OR DELETE ON entitlement_ledger
   FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
 
-COMMIT;
+-- Ledger rows must belong to the entitlement's customer. A 'credit' must carry exactly
+-- the entitlement's payment (paid) or no payment at all (trial), so an unverified or
+-- foreign payment can never be credited through the ledger.
+CREATE OR REPLACE FUNCTION entitlement_ledger_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE e entitlements%ROWTYPE;
+BEGIN
+  SELECT * INTO e FROM entitlements WHERE id = NEW.entitlement_id;
+  IF e.customer_id <> NEW.customer_id THEN
+    RAISE EXCEPTION 'ledger row customer does not match entitlement customer' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.entry_type = 'credit' AND NEW.payment_transaction_id IS DISTINCT FROM e.payment_transaction_id THEN
+    RAISE EXCEPTION 'credit must reference the entitlement''s own verified payment (or none for a trial)'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER entitlement_ledger_guard BEFORE INSERT ON entitlement_ledger
+  FOR EACH ROW EXECUTE FUNCTION entitlement_ledger_guard();
+

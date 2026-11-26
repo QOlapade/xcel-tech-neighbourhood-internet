@@ -7,3 +7,6 @@ next-env.d.ts
 # Secrets: never commit real env files. Only .env.example is tracked.
 .env*
 !.env.example
+
+# Local PGlite database (npm run db:migrate without DATABASE_URL)
+.data/

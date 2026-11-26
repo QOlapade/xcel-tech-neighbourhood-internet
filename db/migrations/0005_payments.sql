@@ -1,6 +1,5 @@
--- 0005_payments.sql — Payments module: payment_transactions, payment_webhooks. DRAFT.
+-- 0005_payments.sql — Payments module: payment_transactions, payment_webhooks.
 
-BEGIN;
 
 -- Provider-independent payment records (Paystack first, test mode only until the
 -- live-payments gate is opened by Quadri).
@@ -37,12 +36,12 @@ CREATE TABLE payment_transactions (
   CHECK ((kind = 'reversal') = (reverses_transaction_id IS NOT NULL)),
   CHECK (kind = 'reversal' OR package_id IS NOT NULL),
   -- 'success' is only reachable with a server-side verification that matched exactly.
-  CHECK (status <> 'success' OR (
+  CONSTRAINT payment_transactions_success_requires_verification CHECK (status <> 'success' OR (
            verified_at IS NOT NULL
            AND verified_status = 'success'
            AND verified_amount_minor = amount_minor
            AND verified_currency = currency)),
-  CHECK ((status IN ('success', 'failed', 'abandoned')) = (settled_at IS NOT NULL))
+  CONSTRAINT payment_transactions_settled_at CHECK ((status IN ('success', 'failed', 'abandoned')) = (settled_at IS NOT NULL))
 );
 -- Also unique across providers, matching the spec's "unique database constraint".
 CREATE UNIQUE INDEX payment_transactions_reference_global ON payment_transactions (provider_reference);
@@ -71,6 +70,31 @@ $$;
 CREATE TRIGGER payment_transactions_guard BEFORE UPDATE OR DELETE ON payment_transactions
   FOR EACH ROW EXECUTE FUNCTION payment_transactions_guard();
 
+-- Reversals (refunds / corrections) are new rows. A reversal must point at a settled
+-- successful CHARGE of the same customer and currency, and may not exceed it. Default
+-- policy: at most one reversal per charge (full reversal). The refund policy itself is
+-- an open decision; this keeps the ledger simple until Quadri sets it.
+CREATE UNIQUE INDEX payment_transactions_one_reversal_per_charge
+  ON payment_transactions (reverses_transaction_id) WHERE kind = 'reversal';
+
+CREATE OR REPLACE FUNCTION payment_transactions_reversal_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE o payment_transactions%ROWTYPE;
+BEGIN
+  IF NEW.kind = 'reversal' THEN
+    SELECT * INTO o FROM payment_transactions WHERE id = NEW.reverses_transaction_id;
+    IF o.kind <> 'charge' OR o.status <> 'success' OR o.customer_id <> NEW.customer_id
+       OR o.currency <> NEW.currency OR NEW.amount_minor > o.amount_minor THEN
+      RAISE EXCEPTION 'a reversal must reference a settled successful charge of the same customer and currency, and not exceed it'
+        USING ERRCODE = 'check_violation';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER payment_transactions_reversal_guard BEFORE INSERT ON payment_transactions
+  FOR EACH ROW EXECUTE FUNCTION payment_transactions_reversal_guard();
+
 -- Every webhook delivery is stored (duplicates included, for audit). idempotency_key is
 -- computed by the server (e.g. provider + event + reference). At most ONE delivery per
 -- key can ever reach processing_result = 'credited' (partial unique index), so a
@@ -96,4 +120,3 @@ CREATE UNIQUE INDEX payment_webhooks_single_credit
   ON payment_webhooks (provider, idempotency_key) WHERE processing_result = 'credited';
 CREATE INDEX payment_webhooks_reference_idx ON payment_webhooks (provider_reference);
 
-COMMIT;

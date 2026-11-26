@@ -1,6 +1,5 @@
--- 0010_admin_audit.sql — Administration module: admin_users, audit_logs. DRAFT.
+-- 0010_admin_audit.sql — Administration module: admin_users, audit_logs.
 
-BEGIN;
 
 -- Private admin accounts. MFA is required before any real use (method is an open
 -- decision). Passwords are stored only as hashes.
@@ -43,4 +42,3 @@ CREATE INDEX audit_logs_entity_idx ON audit_logs (entity_type, entity_id, occurr
 CREATE TRIGGER audit_logs_append_only BEFORE UPDATE OR DELETE ON audit_logs
   FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
 
-COMMIT;

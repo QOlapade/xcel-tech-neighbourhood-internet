@@ -18,7 +18,7 @@ export function GET() {
       tables: version11Tables,
     },
     integrations: {
-      database: "not connected (draft SQL only)",
+      database: "schema + typed contract in src/db (local PGlite/PostgreSQL); not wired to these screens yet",
       payments: "not connected (Paystack test mode pending Quadri)",
       otp: "not connected (provider pending Quadri)",
       radius: "not connected (lab job later)",

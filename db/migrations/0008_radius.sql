@@ -1,4 +1,4 @@
--- 0008_radius.sql — Authentication module: radius_users, radius_sessions. DRAFT.
+-- 0008_radius.sql — Authentication module: radius_users, radius_sessions.
 --
 -- These are APPLICATION-side records that FreeRADIUS integration reads/writes through
 -- the Node.js service. The exact FreeRADIUS schema (radcheck/radreply/radacct or a
@@ -6,7 +6,6 @@
 -- job, after lab testing on the real Controller / EAP firmware. Nothing here assumes
 -- specific Omada firmware behaviour.
 
-BEGIN;
 
 -- One RADIUS identity per registered device; the account balance is shared.
 CREATE TABLE radius_users (
@@ -53,4 +52,3 @@ CREATE TABLE radius_sessions (
 );
 CREATE INDEX radius_sessions_customer_active_idx ON radius_sessions (customer_id) WHERE status <> 'stopped';
 
-COMMIT;

@@ -13,8 +13,9 @@
 -- is_sellable = false, so the schema itself refuses to sell them.
 -- The 5 Mbps down / 2 Mbps up rule is the share's illustrative speed example, not policy.
 -- Development databases only. Never load into a database that serves real customers.
+-- No BEGIN/COMMIT: `npm run db:seed` applies this file in one transaction and records it
+-- in schema_migrations so it is applied at most once.
 
-BEGIN;
 
 INSERT INTO packages
   (code, name, package_type, time_allowance_seconds, data_allowance_bytes, validity_seconds,
@@ -38,4 +39,3 @@ INSERT INTO access_points (name, model, placement, status, notes)
 VALUES ('EAP110 Outdoor (existing)', 'EAP110 Outdoor', 'outdoor', 'planned',
         'Hardware revision and firmware to be recorded during hardware discovery (P2-DEV-09).');
 
-COMMIT;

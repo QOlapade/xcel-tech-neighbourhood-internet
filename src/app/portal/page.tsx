@@ -9,7 +9,7 @@ export default function CaptivePortalPlaceholder() {
         <input id="phone" type="tel" placeholder="080XXXXXXXX" disabled />
         <br />
         <button type="button" disabled>
-          Send OTP (disabled: no OTP provider in P2-DEV-01)
+          Send OTP (disabled: OTP flow arrives in P2-DEV-03)
         </button>
       </form>
       <p>

@@ -1,6 +1,5 @@
--- 0002_customers.sql — Customer management module: customers, phone_verifications. DRAFT.
+-- 0002_customers.sql — Customer management module: customers, phone_verifications.
 
-BEGIN;
 
 -- One verified mobile number per account. The account (not the MAC address) is the
 -- primary identity, so changing a MAC, reinstalling a browser or registering a
@@ -53,4 +52,3 @@ CREATE TABLE phone_verifications (
 );
 CREATE INDEX phone_verifications_phone_idx ON phone_verifications (phone_e164, created_at DESC);
 
-COMMIT;

@@ -1,6 +1,5 @@
--- 0004_packages.sql — Packages module: packages, package_rules. DRAFT.
+-- 0004_packages.sql — Packages module: packages, package_rules.
 
-BEGIN;
 
 -- Package prices live in DATA, never in application code. The browser never supplies
 -- an amount; the server reads price_minor from this table when initialising a payment.
@@ -32,7 +31,7 @@ CREATE TABLE packages (
     (package_type = 'combined' AND time_allowance_seconds IS NOT NULL AND data_allowance_bytes IS NOT NULL)
   ),
   -- Fixtures and drafts can never be sold; sellable packages need an approved price.
-  CHECK (NOT is_sellable OR (approval_status = 'approved' AND price_minor IS NOT NULL))
+  CONSTRAINT packages_only_approved_priced_sellable CHECK (NOT is_sellable OR (approval_status = 'approved' AND price_minor IS NOT NULL))
 );
 CREATE TRIGGER packages_updated_at BEFORE UPDATE ON packages
   FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -49,4 +48,3 @@ CREATE TABLE package_rules (
   UNIQUE (package_id, rule_key)
 );
 
-COMMIT;
