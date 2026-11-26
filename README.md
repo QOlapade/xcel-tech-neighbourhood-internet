@@ -8,9 +8,10 @@ This repository is in local development. It contains:
 - the **Version 1.1 PostgreSQL schema (20 tables), typed database / ledger / trial-state contract and its test suite (P2-DEV-02)**
 - **the customer portal at `/portal` (P2-DEV-03): Xcel Tech branded, mobile-first registration with phone OTP through a development stub, a two-device limit with logged third-device rejection, and the trial-eligibility display**
 - a hardware discovery checklist
-- a local Next.js + TypeScript app with a Node.js health API (`/`, `/dashboard`, `/packages`, `/admin` are still labelled placeholders)
+- **the customer dashboard at `/dashboard` and the package catalogue at `/packages` (P2-DEV-04): the same Xcel Tech customer shell as `/portal`, backed by the database read models, with a LOCAL DEVELOPMENT FIXTURE VIEWER for a trial-exhausted and a paid fixture account, every tariff badged `ILLUSTRATIVE FIXTURE — NOT LIVE`, and checkout closed**
+- a local Next.js + TypeScript app with a Node.js health API (`/` and `/admin` are still labelled placeholders)
 
-> **Private local development only.** Nothing here is deployed or published. **No SMS is ever sent:** the only OTP provider is a local development stub that shows its code on screen. The app takes no payments and controls no network access (registering a device does not switch on internet or start the trial clock). Portal text marked **[Draft placeholder copy]** waits for Bola's sign-off. Package data is labelled **ILLUSTRATIVE FIXTURES ONLY**: these are not approved tariffs and carry no prices. Nothing has been installed on the Dell OptiPlex 3050.
+> **Private local development only.** Nothing here is deployed or published. **No SMS is ever sent:** the only OTP provider is a local development stub that shows its code on screen. The app takes no payments and controls no network access (registering a device does not switch on internet or start the trial clock). Portal text marked **[Draft placeholder copy]** waits for Bola's sign-off. Package data is labelled **ILLUSTRATIVE FIXTURES ONLY**: these are not approved tariffs, carry no prices and cannot be bought (checkout is disabled; `POST /api/packages/checkout` always answers 403 `live_payments_closed`). Nothing has been installed on the Dell OptiPlex 3050.
 
 ## Contents
 
@@ -21,9 +22,14 @@ This repository is in local development. It contains:
 | `docs/VERIFICATION-P2-DEV-02.md` | P2-DEV-02 verification output |
 | `docs/PORTAL-P2-DEV-03.md` | **Portal reference**: flow, API routes, OTP interface and stub, phone/MAC rules, two-device limit, D5 replacement hook, defaults to confirm, screenshot steps |
 | `docs/VERIFICATION-P2-DEV-03.md` | P2-DEV-03 verification output |
+| `docs/VERIFICATION-P2-DEV-04.md` | **Dashboard and catalogue reference + P2-DEV-04 verification output**: routes, fixture accounts, price-source rule, placeholders, screenshot URLs |
+| `src/customer/` | P2-DEV-04 dashboard and package catalogue read models, HTTP handlers, illustrative fixture accounts, dev-fixture gate, formatting (WAT, decimal MB/GB) |
+| `src/app/(customer)/` | Shared Xcel Tech customer shell (`layout.tsx`, `customer-nav.tsx`, `portal.css`) and the `/portal`, `/dashboard`, `/packages` pages |
+| `src/app/api/dashboard/`, `src/app/api/packages/` | `GET /api/dashboard`, `GET /api/packages`, `POST /api/packages/checkout` (always 403) |
+| `scripts/walkthrough-p2-dev-04.ts` | `npm run walkthrough:p2dev04`: catalogue -> closed checkout -> trial-exhausted fixture -> paid fixture -> signed-in customer -> brand kit |
 | `src/otp/` | Provider-independent OTP interface, `DevStubOtpProvider`, DB-backed hashed OTP issue / verify |
 | `src/portal/` | Portal HTTP handlers, phone / MAC normalisation, session cookie, trial-eligibility read model, D5 replacement hook (not activated), server DB singleton |
-| `src/app/portal/`, `src/app/api/portal/` | `/portal` page (client) and route handlers `register`, `verify-otp`, `status`, `devices`, `session` |
+| `src/app/(customer)/portal/`, `src/app/api/portal/` | `/portal` page (client) and route handlers `register`, `verify-otp`, `status`, `devices`, `session` |
 | `public/brand/xceltech/` | Unchanged copies of Tola's kit files used by the portal (logo SVGs, fonts + OFL, favicons) with `SHA256SUMS` |
 | `scripts/walkthrough-p2-dev-03.ts` | `npm run walkthrough:p2dev03`: scripted register -> verify -> device 1 -> device 2 -> reject device 3 |
 | `docs/HARDWARE-DISCOVERY-CHECKLIST.md` | Read-only discovery commands (from the share, plus labelled extras) and a blank capture table |
@@ -33,8 +39,8 @@ This repository is in local development. It contains:
 | `tests/` | `npm test` suite (Node's built-in test runner, fresh in-memory PostgreSQL per file) |
 | `scripts/db.ts` | `db:migrate`, `db:seed`, `db:reset`, `db:status` |
 | `scripts/validate-sql.ts` | `db:validate`: raw-SQL invariant checks on a throwaway in-memory database |
-| `scripts/smoke.sh` | Starts the built app, checks HTTP 200 on every route, runs the portal walkthrough over real HTTP, then stops it |
-| `src/app/(placeholder)/` | Placeholder screens (`/`, `/dashboard`, `/packages`, `/admin`) with neutral developer chrome |
+| `scripts/smoke.sh` | Starts the built app, checks HTTP 200 on every route, checks the rendered fixture / closed-payment labels, runs both walkthroughs over real HTTP, then stops it |
+| `src/app/(placeholder)/` | Placeholder screens (`/`, `/admin`) with neutral developer chrome |
 | `.env.example` | Environment variable **names only** |
 
 ## Setup
@@ -45,16 +51,17 @@ Requirements: Node.js 22.18 or later (TypeScript scripts and tests run with Node
 cd /workspace/xcel-tech-neighbourhood-internet
 npm ci                 # or: npm install
 npm run typecheck      # tsc --noEmit
-npm test               # schema, contract and portal tests (in-memory PostgreSQL)
+npm test               # schema, contract, portal, dashboard and catalogue tests (in-memory PostgreSQL)
 npm run db:validate    # raw-SQL invariant checks
 npm run walkthrough:p2dev03   # scripted portal walkthrough on a fresh in-memory database
+npm run walkthrough:p2dev04   # scripted dashboard + catalogue walkthrough on a fresh in-memory database
 npm run build          # next build
 npm run start          # http://localhost:3000  (Ctrl+C to stop)
 # or, for development with reload:
 npm run dev            # http://localhost:3000
 ```
 
-Automated check (build first). This starts the server on a throwaway database, checks every route returns HTTP 200, runs the portal walkthrough over HTTP, and stops the server again:
+Automated check (build first). This starts the server on a throwaway database, checks every route returns HTTP 200, checks the rendered `/dashboard` and `/packages` HTML for the fixture and closed-payment labels, runs both walkthroughs over HTTP, and stops the server again:
 
 ```bash
 npm run build && npm run smoke
@@ -64,7 +71,7 @@ Health endpoint:
 
 ```bash
 curl -s http://localhost:3000/api/health
-# {"status":"ok","service":"Xcel Tech Neighbourhood Internet", ..., "job":"P2-DEV-03", "dataModel":{"version":"1.1","moduleGroups":10,"tableCount":20,...}}
+# {"status":"ok","service":"Xcel Tech Neighbourhood Internet", ..., "job":"P2-DEV-04", "dataModel":{"version":"1.1","moduleGroups":10,"tableCount":20,...}}
 ```
 
 ## Customer portal (P2-DEV-03)
@@ -88,6 +95,23 @@ Under `npm run start` (NODE_ENV=production) the OTP stub is disabled unless `OTP
 OTP_DEV_STUB_EXPOSE_CODE=1 PORTAL_INSECURE_COOKIES=1 \
 CUSTOMER_SESSION_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')" npm run start
 ```
+
+## Customer dashboard and package catalogue (P2-DEV-04)
+
+Full reference and verification: **[`docs/VERIFICATION-P2-DEV-04.md`](docs/VERIFICATION-P2-DEV-04.md)**.
+
+```bash
+npm run dev            # then open (narrow viewport, e.g. 390x844):
+#   http://localhost:3000/dashboard?fixture=trial-exhausted   ILLUSTRATIVE FIXTURE DATA: trial used, 0 min / 0 MB
+#   http://localhost:3000/dashboard?fixture=paid-active       ILLUSTRATIVE FIXTURE DATA: active fixture package
+#   http://localhost:3000/packages                            illustrative catalogue, checkout closed
+#   http://localhost:3000/dashboard                           your own account after verifying on /portal
+```
+
+- `/portal`, `/dashboard` and `/packages` share one Xcel Tech shell: Signet logo, kit fonts and palette, the local-development banner and the Account / Dashboard / Packages nav.
+- The fixture viewer and the automatic seeding of the illustrative catalogue run under `npm run dev`. Under `npm run start` (NODE_ENV=production) they are off unless `DEV_FIXTURE_VIEWER=1` (local runs and smoke only). The two fixture accounts are fictional (`+234 000 999 000x`, which the portal refuses as a login number) and are built idempotently through the real P2-DEV-02 contract on first view.
+- Every tariff carries a price-source badge: `ILLUSTRATIVE FIXTURE — NOT LIVE` (all seeded rows), `DRAFT — NOT APPROVED`, or `APPROVED` (only `approval_status = 'approved'`, sellable and priced). No price is approved (D9), so no naira amount is shown.
+- Network status, support contact and terms are **DRAFT PLACEHOLDER COPY** sections until Bola's copy and Quadri's details are signed off.
 
 ## Database
 
@@ -122,11 +146,11 @@ npm run db:reset       # drop everything in schema public, then migrate + seed
 ### Tests
 
 ```bash
-npm test               # 54 tests (28 P2-DEV-02 + 26 P2-DEV-03); every file starts from a fresh in-memory database
+npm test               # 74 tests (28 P2-DEV-02 + 26 P2-DEV-03 + 20 P2-DEV-04); every file starts from a fresh in-memory database
 npm run db:validate    # schema-level checks with raw SQL (bypassing the TypeScript contract)
 ```
 
-The suite covers: clean migrations (all 20 tables); fixture labelling; duplicate payment reference rejected; unverified payments cannot credit; duplicate webhooks cannot double-credit; settled payments append-only and reversals as new rows; transactional rollback of crediting; every trial state represented and transitioned deterministically; payments never issue a trial (a later trial only after a paid allowance is exhausted); third device rejected; and the node-postgres (`DATABASE_URL`) path over the PostgreSQL wire protocol. P2-DEV-03 adds: phone and MAC normalisation; OTP provider selection (only the dev stub, refused under production without opt-in); hashed OTP storage, expiry, attempt lock-out, resend cooldown; the portal HTTP walkthrough (register -> verify -> device 1 -> device 2 -> device 3 rejected with 409 and a `device_events` row -> trial eligibility); one verified number per account; session cookie tamper checks; the unactivated D5 hook; and byte-identical brand assets. `fetch` is trapped during portal tests so any network call fails the suite.
+The suite covers: clean migrations (all 20 tables); fixture labelling; duplicate payment reference rejected; unverified payments cannot credit; duplicate webhooks cannot double-credit; settled payments append-only and reversals as new rows; transactional rollback of crediting; every trial state represented and transitioned deterministically; payments never issue a trial (a later trial only after a paid allowance is exhausted); third device rejected; and the node-postgres (`DATABASE_URL`) path over the PostgreSQL wire protocol. P2-DEV-03 adds: phone and MAC normalisation; OTP provider selection (only the dev stub, refused under production without opt-in); hashed OTP storage, expiry, attempt lock-out, resend cooldown; the portal HTTP walkthrough (register -> verify -> device 1 -> device 2 -> device 3 rejected with 409 and a `device_events` row -> trial eligibility); one verified number per account; session cookie tamper checks; the unactivated D5 hook; and byte-identical brand assets. `fetch` is trapped during portal tests so any network call fails the suite. P2-DEV-04 adds: the trial-exhausted fixture dashboard (0 min, 0 MB, no package, 2 / 2 devices, fixture history, three draft placeholders); the paid fixture dashboard (225 min, 1.25 GB, future WAT expiry, test-stub payment shown without an amount); idempotent fixture re-seeding; the signed-in customer's own dashboard; viewer gating under production; the catalogue (six non-sellable fixtures, every one badged and unpriced, ₦100 / ₦300 / ₦500 examples never shown as offers, empty-catalogue seeding only in local dev); checkout refused with no rows written; and the brand kit hashes.
 
 ### Migration files
 
@@ -156,6 +180,7 @@ The suite covers: clean migrations (all 20 tables); fixture labelling; duplicate
 | RADIUS / Controller | `RADIUS_SHARED_SECRET`, `RADIUS_DYNAUTH_PORT`, `OMADA_CONTROLLER_URL`, `OMADA_CONTROLLER_CLIENT_ID`, `OMADA_CONTROLLER_CLIENT_SECRET` |
 | Jobs | `REDIS_URL` |
 | Sessions / admin | `ADMIN_SESSION_SECRET`, `CUSTOMER_SESSION_SECRET` (required under production; random per process in dev), `PORTAL_INSECURE_COOKIES` (plain-http LAN testing only) |
+| Local fixtures | `DEV_FIXTURE_VIEWER` (1 = dashboard fixture viewer + illustrative catalogue auto-seed under NODE_ENV=production; local runs only) |
 
 ## Hardware discovery commands (from the share)
 

@@ -18,8 +18,8 @@ export function GET() {
       tables: version11Tables,
     },
     integrations: {
-      database: "local PGlite/PostgreSQL via src/db; wired to /portal (registration, OTP, devices) only",
-      payments: "not connected (Paystack test mode pending Quadri)",
+      database: "local PGlite/PostgreSQL via src/db; wired to /portal (registration, OTP, devices), /dashboard and /packages (read-only)",
+      payments: "not connected; checkout closed (Paystack test mode pending Quadri)",
       otp: "dev_stub only (no SMS sent); real provider pending Quadri (spend gate)",
       radius: "not connected (lab job later)",
       omadaController: "not connected",

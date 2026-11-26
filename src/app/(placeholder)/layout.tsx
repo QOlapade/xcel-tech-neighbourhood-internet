@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { project } from "@/lib/project";
 
-// Neutral developer chrome for the remaining placeholder screens (/, /dashboard, /packages,
-// /admin). The customer portal (/portal) has its own Xcel Tech branded layout.
+// Neutral developer chrome for the remaining placeholder screens (/, /admin). The customer
+// screens (/portal, /dashboard, /packages) use the Xcel Tech branded (customer) layout.
 export default function PlaceholderLayout({ children }: { children: React.ReactNode }) {
   return (
     <>
@@ -10,14 +10,14 @@ export default function PlaceholderLayout({ children }: { children: React.ReactN
         <strong>[Placeholder header] {project.product}</strong>
         <small>{project.brand} service, operated by {project.operator}</small>
         <div className="placeholder-tag">
-          PLACEHOLDER: developer screens. The branded customer portal is at /portal.
+          PLACEHOLDER: developer screens. The branded customer screens are /portal, /dashboard and /packages.
         </div>
       </header>
       <nav>
         <Link href="/">Welcome</Link>
         <Link href="/portal">Customer portal</Link>
         <Link href="/dashboard">Dashboard</Link>
-        <Link href="/packages">Fixture packages</Link>
+        <Link href="/packages">Packages (illustrative)</Link>
         <Link href="/admin">Admin</Link>
         <a href="/api/health">/api/health</a>
       </nav>

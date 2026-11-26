@@ -1,9 +1,9 @@
 {
   "name": "xcel-tech-neighbourhood-internet",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "Xcel Tech Neighbourhood Internet (operated by Excel Palace Global Concept). Local development only: P2-DEV-03 customer portal registration, dev-stub OTP and two-device limit on the P2-DEV-02 database contract. Not for deployment.",
+  "description": "Xcel Tech Neighbourhood Internet (operated by Excel Palace Global Concept). Local development only: P2-DEV-04 customer dashboard and illustrative package catalogue on the P2-DEV-03 portal and P2-DEV-02 database contract. Not for deployment.",
   "scripts": {
     "dev": "next dev -p 3000",
     "build": "next build",
@@ -16,7 +16,8 @@
     "db:reset": "node scripts/db.ts reset",
     "db:status": "node scripts/db.ts status",
     "test": "node --test --test-reporter=spec \"tests/**/*.test.ts\"",
-    "walkthrough:p2dev03": "node scripts/walkthrough-p2-dev-03.ts"
+    "walkthrough:p2dev03": "node scripts/walkthrough-p2-dev-03.ts",
+    "walkthrough:p2dev04": "node scripts/walkthrough-p2-dev-04.ts"
   },
   "engines": {
     "node": ">=22.18"
