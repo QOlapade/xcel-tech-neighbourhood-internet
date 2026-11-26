@@ -9,6 +9,7 @@ This repository is in local development. It contains:
 - **the customer portal at `/portal` (P2-DEV-03): Xcel Tech branded, mobile-first registration with phone OTP through a development stub, a two-device limit with logged third-device rejection, and the trial-eligibility display**
 - a hardware discovery checklist
 - **the customer dashboard at `/dashboard` and the package catalogue at `/packages` (P2-DEV-04): the same Xcel Tech customer shell as `/portal`, backed by the database read models, with a LOCAL DEVELOPMENT FIXTURE VIEWER for a trial-exhausted and a paid fixture account, every tariff badged `ILLUSTRATIVE FIXTURE — NOT LIVE`, and checkout closed**
+- **the billing and trial entitlement engine in `src/engine/` (P2-DEV-05): deterministic integer accounting of time, decimal data and combined packages; connected time counted once per account across two devices; stacked packages, validity expiry, refunds and WAN / session interruptions; the full trial lifecycle. Library + tests + walkthrough only: it is not wired to RADIUS, Omada or a payment provider**
 - a local Next.js + TypeScript app with a Node.js health API (`/` and `/admin` are still labelled placeholders)
 
 > **Private local development only.** Nothing here is deployed or published. **No SMS is ever sent:** the only OTP provider is a local development stub that shows its code on screen. The app takes no payments and controls no network access (registering a device does not switch on internet or start the trial clock). Portal text marked **[Draft placeholder copy]** waits for Bola's sign-off. Package data is labelled **ILLUSTRATIVE FIXTURES ONLY**: these are not approved tariffs, carry no prices and cannot be bought (checkout is disabled; `POST /api/packages/checkout` always answers 403 `live_payments_closed`). Nothing has been installed on the Dell OptiPlex 3050.
@@ -23,6 +24,9 @@ This repository is in local development. It contains:
 | `docs/PORTAL-P2-DEV-03.md` | **Portal reference**: flow, API routes, OTP interface and stub, phone/MAC rules, two-device limit, D5 replacement hook, defaults to confirm, screenshot steps |
 | `docs/VERIFICATION-P2-DEV-03.md` | P2-DEV-03 verification output |
 | `docs/VERIFICATION-P2-DEV-04.md` | **Dashboard and catalogue reference + P2-DEV-04 verification output**: routes, fixture accounts, price-source rule, placeholders, screenshot URLs |
+| `src/engine/` | **P2-DEV-05 billing and trial entitlement engine**: `units.ts` (decimal units, safe-integer guards), `intervals.ts` (interval union), `allocation.ts` (grant order + spill), `lifecycle.ts` (7-phase state machine + edges), `engine.ts` (transactional session start, accounting ticks, interruptions, validity sweep, balance read model) |
+| `docs/VERIFICATION-P2-DEV-05.md` | **Engine reference + P2-DEV-05 verification**: design, rules, acceptance-table traceability to test names, command output |
+| `scripts/walkthrough-p2-dev-05.ts` | `npm run walkthrough:p2dev05`: trial -> payments -> two devices -> WAN outage -> combined limit -> later trial -> stacking (D4) -> kept trial (D6) -> expiry / refund (D7) |
 | `src/customer/` | P2-DEV-04 dashboard and package catalogue read models, HTTP handlers, illustrative fixture accounts, dev-fixture gate, formatting (WAT, decimal MB/GB) |
 | `src/app/(customer)/` | Shared Xcel Tech customer shell (`layout.tsx`, `customer-nav.tsx`, `portal.css`) and the `/portal`, `/dashboard`, `/packages` pages |
 | `src/app/api/dashboard/`, `src/app/api/packages/` | `GET /api/dashboard`, `GET /api/packages`, `POST /api/packages/checkout` (always 403) |
@@ -55,6 +59,7 @@ npm test               # schema, contract, portal, dashboard and catalogue tests
 npm run db:validate    # raw-SQL invariant checks
 npm run walkthrough:p2dev03   # scripted portal walkthrough on a fresh in-memory database
 npm run walkthrough:p2dev04   # scripted dashboard + catalogue walkthrough on a fresh in-memory database
+npm run walkthrough:p2dev05   # scripted entitlement-engine walkthrough on a fresh in-memory database (ends ALL CHECKS PASSED)
 npm run build          # next build
 npm run start          # http://localhost:3000  (Ctrl+C to stop)
 # or, for development with reload:
@@ -113,6 +118,17 @@ npm run dev            # then open (narrow viewport, e.g. 390x844):
 - Every tariff carries a price-source badge: `ILLUSTRATIVE FIXTURE — NOT LIVE` (all seeded rows), `DRAFT — NOT APPROVED`, or `APPROVED` (only `approval_status = 'approved'`, sellable and priced). No price is approved (D9), so no naira amount is shown.
 - Network status, support contact and terms are **DRAFT PLACEHOLDER COPY** sections until Bola's copy and Quadri's details are signed off.
 
+## Billing and trial entitlement engine (P2-DEV-05)
+
+`src/engine/` is the deterministic engine behind the trial and payment rules. It is a library with tests and a walkthrough. Nothing calls it from a live network yet: FreeRADIUS accounting and Disconnect/CoA are P2-DEV-08, and Paystack test mode is P2-DEV-06.
+
+- **State machine.** `deriveLifecyclePhase` names seven phases: `new_customer`, `trial_active`, `trial_exhausted`, `paid_active`, `post_paid_trial_eligible`, `post_paid_trial_active` and `post_paid_trial_exhausted`. Each phase maps onto the persisted `customers.trial_status`, whose CHECK constraint is unchanged. Every engine mutation checks its move against `LIFECYCLE_EDGES` and against the P2-DEV-02 `TRIAL_EDGES`.
+- **Accounting.** `startDeviceSession` starts a session, and `recordAccountingTick` handles Interim and Stop records with the NAS's cumulative octets. A device interval is charged only for the seconds that no other accounted interval of the same account already covers and that fall outside any recorded service-interrupting WAN window, so time counts once per account while at least one device is connected. Data is the octet delta, summed across both devices in decimal bytes (1 GB = 1,000,000,000 bytes). A repeated or stale tick has no effect.
+- **Grants.** Paid grants are used first, earliest validity first, then the trial (D4, D6). A tick that uses up a grant carries the rest of that dimension over to the next grant. A combined grant ends on whichever limit it reaches first. A later trial is issued only when the last paid grant runs out through usage. `evaluateExpiries(now)` ends grants whose validity has passed, and refunds revoke what is left; neither ever issues a trial (D7).
+- **Interruptions.** `recordSessionInterruption` closes a session at its last accounted point, and the engine then ignores late packets for that session. `recordWanInterruption` and `recordWanRestored` record outage windows in `network_events`. Neither step needs a schema change: the 20 tables and 10 migrations are untouched.
+
+Full rules, design notes and the acceptance traceability table are in `docs/VERIFICATION-P2-DEV-05.md`.
+
 ## Database
 
 Full reference: **[`docs/SCHEMA-P2-DEV-02.md`](docs/SCHEMA-P2-DEV-02.md)**. It lists every column of all 20 tables, the constraints and triggers, the trial-state contract, and the D1–D8 defaults that Quadri can revise.
@@ -146,11 +162,11 @@ npm run db:reset       # drop everything in schema public, then migrate + seed
 ### Tests
 
 ```bash
-npm test               # 74 tests (28 P2-DEV-02 + 26 P2-DEV-03 + 20 P2-DEV-04); every file starts from a fresh in-memory database
+npm test               # 114 tests (28 P2-DEV-02 + 26 P2-DEV-03 + 20 P2-DEV-04 + 40 P2-DEV-05); fresh in-memory databases
 npm run db:validate    # schema-level checks with raw SQL (bypassing the TypeScript contract)
 ```
 
-The suite covers: clean migrations (all 20 tables); fixture labelling; duplicate payment reference rejected; unverified payments cannot credit; duplicate webhooks cannot double-credit; settled payments append-only and reversals as new rows; transactional rollback of crediting; every trial state represented and transitioned deterministically; payments never issue a trial (a later trial only after a paid allowance is exhausted); third device rejected; and the node-postgres (`DATABASE_URL`) path over the PostgreSQL wire protocol. P2-DEV-03 adds: phone and MAC normalisation; OTP provider selection (only the dev stub, refused under production without opt-in); hashed OTP storage, expiry, attempt lock-out, resend cooldown; the portal HTTP walkthrough (register -> verify -> device 1 -> device 2 -> device 3 rejected with 409 and a `device_events` row -> trial eligibility); one verified number per account; session cookie tamper checks; the unactivated D5 hook; and byte-identical brand assets. `fetch` is trapped during portal tests so any network call fails the suite. P2-DEV-04 adds: the trial-exhausted fixture dashboard (0 min, 0 MB, no package, 2 / 2 devices, fixture history, three draft placeholders); the paid fixture dashboard (225 min, 1.25 GB, future WAT expiry, test-stub payment shown without an amount); idempotent fixture re-seeding; the signed-in customer's own dashboard; viewer gating under production; the catalogue (six non-sellable fixtures, every one badged and unpriced, ₦100 / ₦300 / ₦500 examples never shown as offers, empty-catalogue seeding only in local dev); checkout refused with no rows written; and the brand kit hashes.
+The suite covers: clean migrations (all 20 tables); fixture labelling; duplicate payment reference rejected; unverified payments cannot credit; duplicate webhooks cannot double-credit; settled payments append-only and reversals as new rows; transactional rollback of crediting; every trial state represented and transitioned deterministically; payments never issue a trial (a later trial only after a paid allowance is exhausted); third device rejected; and the node-postgres (`DATABASE_URL`) path over the PostgreSQL wire protocol. P2-DEV-03 adds: phone and MAC normalisation; OTP provider selection (only the dev stub, refused under production without opt-in); hashed OTP storage, expiry, attempt lock-out, resend cooldown; the portal HTTP walkthrough (register -> verify -> device 1 -> device 2 -> device 3 rejected with 409 and a `device_events` row -> trial eligibility); one verified number per account; session cookie tamper checks; the unactivated D5 hook; and byte-identical brand assets. `fetch` is trapped during portal tests so any network call fails the suite. P2-DEV-04 adds: the trial-exhausted fixture dashboard (0 min, 0 MB, no package, 2 / 2 devices, fixture history, three draft placeholders); the paid fixture dashboard (225 min, 1.25 GB, future WAT expiry, test-stub payment shown without an amount); idempotent fixture re-seeding; the signed-in customer's own dashboard; viewer gating under production; the catalogue (six non-sellable fixtures, every one badged and unpriced, ₦100 / ₦300 / ₦500 examples never shown as offers, empty-catalogue seeding only in local dev); checkout refused with no rows written; and the brand kit hashes. P2-DEV-05 adds `tests/entitlement-engine-p2-dev-05.test.ts`: every row of the spec's acceptance table that needs no live radio (A01–A14), two-device time de-duplication (exact, partial, staggered, out-of-order, concurrent), aggregated decimal data, idempotent / stale / concurrent accounting ticks, time-only, data-only and combined (both orders) exhaustion, validity expiry and refunds without a trial (D7), stacking with spill (D4), kept trials (D6), WAN outage windows and abrupt interruptions, plus the pure interval, allocation (10,000 seeded cases) and lifecycle functions.
 
 ### Migration files
 

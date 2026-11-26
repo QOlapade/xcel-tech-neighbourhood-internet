@@ -1,8 +1,10 @@
 // Entitlement + trial contract. Every function runs in ONE transaction that locks the
 // customer row, writes append-only ledger / history rows, and finishes with
 // syncTrialStatus(), so counters, ledger and customers.trial_status move together or not
-// at all. This is the persistence contract; the full usage engine (merging overlapping
-// device sessions, carrying overflow into the next entitlement, validity sweeps) is P2-DEV-05.
+// at all. This is the persistence contract. The P2-DEV-05 usage engine (src/engine/: merging
+// overlapping device sessions, carrying overflow into the next entitlement, validity sweeps,
+// interruption handling) builds on the *Tx forms and maybeIssueLaterTrial exported here.
+// recordUsage below is kept unchanged as the P2-DEV-02 single-entitlement contract call.
 import type { Db, Queryable } from "./client.ts";
 import { ContractError, lockCustomer } from "./common.ts";
 import { assertTransition, deriveTrialStatus, type TrialFacts } from "./trial-state.ts";
@@ -78,7 +80,7 @@ async function startTrial(tx: Queryable, cycle: TrialCycle): Promise<Entitlement
  * usage, no other paid allowance is still active (D4), no trial is already open (D6: a kept
  * trial is not duplicated) and the first trial has already been issued.
  */
-async function maybeIssueLaterTrial(tx: Queryable, exhausted: Entitlement): Promise<TrialCycle | null> {
+export async function maybeIssueLaterTrial(tx: Queryable, exhausted: Entitlement): Promise<TrialCycle | null> {
   const facts = await loadTrialFacts(tx, exhausted.customer_id);
   if (facts.activePaidCount > 0 || facts.openTrial || facts.trialCycleCount === 0) return null;
   return issueTrial(tx, exhausted.customer_id, "paid_allowance_exhausted", exhausted.id);
@@ -98,33 +100,36 @@ export interface ConnectResult {
  * verified connection, starts an eligible later trial, or does nothing (paid / blocked).
  */
 export function connectDevice(db: Db, input: { customerId: string; deviceId: string }): Promise<ConnectResult> {
-  return db.transaction(async (tx) => {
-    const customer = await lockCustomer(tx, input.customerId);
-    const [device] = await tx.query<RegisteredDevice>(
-      "SELECT * FROM registered_devices WHERE id = $1 AND customer_id = $2 AND status = 'active'",
-      [input.deviceId, customer.id]);
-    if (!device) throw new ContractError("device_not_found", `active device ${input.deviceId} not registered to customer`);
-    await tx.query(
-      `INSERT INTO device_events (customer_id, device_id, event_type, observed_mac)
-       VALUES ($1, $2, 'authenticated', $3)`, [customer.id, device.id, device.mac_address]);
+  return db.transaction((tx) => connectDeviceTx(tx, input));
+}
 
-    const facts = await loadTrialFacts(tx, customer.id);
-    let started: TrialCycle | null = null;
-    if (facts.activePaidCount === 0 && !facts.openTrial && facts.trialCycleCount === 0) {
-      started = await issueTrial(tx, customer.id, "first_registration", null);
-    } else if (facts.activePaidCount === 0 && facts.openTrial?.status === "eligible") {
-      [started] = await tx.query<TrialCycle>(
-        "SELECT * FROM trial_cycles WHERE customer_id = $1 AND status = 'eligible'", [customer.id]);
-    }
-    if (started) await startTrial(tx, started);
+/** In-transaction form of connectDevice (used by the P2-DEV-05 engine's session start). */
+export async function connectDeviceTx(tx: Queryable, input: { customerId: string; deviceId: string }): Promise<ConnectResult> {
+  const customer = await lockCustomer(tx, input.customerId);
+  const [device] = await tx.query<RegisteredDevice>(
+    "SELECT * FROM registered_devices WHERE id = $1 AND customer_id = $2 AND status = 'active'",
+    [input.deviceId, customer.id]);
+  if (!device) throw new ContractError("device_not_found", `active device ${input.deviceId} not registered to customer`);
+  await tx.query(
+    `INSERT INTO device_events (customer_id, device_id, event_type, observed_mac)
+     VALUES ($1, $2, 'authenticated', $3)`, [customer.id, device.id, device.mac_address]);
 
-    const trialStatus = await syncTrialStatus(tx, customer.id);
-    return {
-      trialStatus,
-      accessAllowed: trialStatus === "paid_access" || trialStatus === "free_trial",
-      startedTrialCycle: started?.cycle_number ?? null,
-    };
-  });
+  const facts = await loadTrialFacts(tx, customer.id);
+  let started: TrialCycle | null = null;
+  if (facts.activePaidCount === 0 && !facts.openTrial && facts.trialCycleCount === 0) {
+    started = await issueTrial(tx, customer.id, "first_registration", null);
+  } else if (facts.activePaidCount === 0 && facts.openTrial?.status === "eligible") {
+    [started] = await tx.query<TrialCycle>(
+      "SELECT * FROM trial_cycles WHERE customer_id = $1 AND status = 'eligible'", [customer.id]);
+  }
+  if (started) await startTrial(tx, started);
+
+  const trialStatus = await syncTrialStatus(tx, customer.id);
+  return {
+    trialStatus,
+    accessAllowed: trialStatus === "paid_access" || trialStatus === "free_trial",
+    startedTrialCycle: started?.cycle_number ?? null,
+  };
 }
 
 // ---- usage -----------------------------------------------------------------------------
@@ -232,27 +237,30 @@ export function recordUsage(
 
 /** Ends a paid entitlement whose validity window has passed. D7: this never creates a trial. */
 export function expireEntitlement(db: Db, input: { entitlementId: string; at?: Date }): Promise<TrialStatus> {
-  return db.transaction(async (tx) => {
-    const at = input.at ?? new Date();
-    const [ent] = await tx.query<Entitlement>(
-      "SELECT * FROM entitlements WHERE id = $1 FOR UPDATE", [input.entitlementId]);
-    if (!ent || ent.source_type !== "paid" || ent.status !== "active" || !ent.valid_until || ent.valid_until > at) {
-      throw new ContractError("entitlement_not_expirable", `entitlement ${input.entitlementId} is not an active paid entitlement past its validity`);
-    }
-    await lockCustomer(tx, ent.customer_id);
-    await tx.query(
-      `UPDATE entitlements SET status = 'expired', ended_at = now(), ended_reason = 'validity_expired' WHERE id = $1`,
-      [ent.id]);
-    await tx.query(
-      `INSERT INTO entitlement_ledger
-         (entitlement_id, customer_id, entry_type, time_seconds_delta, data_bytes_delta, idempotency_key, note)
-       VALUES ($1, $2, 'expiry', $3, $4, $5, 'validity window ended')`,
-      [ent.id, ent.customer_id,
-        ent.time_allowance_seconds === null ? 0 : -(ent.time_allowance_seconds - ent.time_used_seconds),
-        ent.data_allowance_bytes === null ? 0 : -(ent.data_allowance_bytes - ent.data_used_bytes),
-        `expiry:${ent.id}`]);
-    return syncTrialStatus(tx, ent.customer_id);
-  });
+  return db.transaction((tx) => expireEntitlementTx(tx, input));
+}
+
+/** In-transaction form of expireEntitlement (used by the P2-DEV-05 validity sweep). */
+export async function expireEntitlementTx(tx: Queryable, input: { entitlementId: string; at?: Date }): Promise<TrialStatus> {
+  const at = input.at ?? new Date();
+  const [ent] = await tx.query<Entitlement>(
+    "SELECT * FROM entitlements WHERE id = $1 FOR UPDATE", [input.entitlementId]);
+  if (!ent || ent.source_type !== "paid" || ent.status !== "active" || !ent.valid_until || ent.valid_until > at) {
+    throw new ContractError("entitlement_not_expirable", `entitlement ${input.entitlementId} is not an active paid entitlement past its validity`);
+  }
+  await lockCustomer(tx, ent.customer_id);
+  await tx.query(
+    `UPDATE entitlements SET status = 'expired', ended_at = now(), ended_reason = 'validity_expired' WHERE id = $1`,
+    [ent.id]);
+  await tx.query(
+    `INSERT INTO entitlement_ledger
+       (entitlement_id, customer_id, entry_type, time_seconds_delta, data_bytes_delta, idempotency_key, note)
+     VALUES ($1, $2, 'expiry', $3, $4, $5, 'validity window ended')`,
+    [ent.id, ent.customer_id,
+      ent.time_allowance_seconds === null ? 0 : -(ent.time_allowance_seconds - ent.time_used_seconds),
+      ent.data_allowance_bytes === null ? 0 : -(ent.data_allowance_bytes - ent.data_used_bytes),
+      `expiry:${ent.id}`]);
+  return syncTrialStatus(tx, ent.customer_id);
 }
 
 /** Read model used by tests and, later, the dashboard. */

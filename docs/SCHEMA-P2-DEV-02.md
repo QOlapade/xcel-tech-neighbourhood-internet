@@ -68,7 +68,7 @@ Xcel Tech Neighbourhood Internet, operated by Excel Palace Global Concept. Versi
 
 **Consumption order:** all active paid entitlements come first, earliest `valid_until` first, then the open trial. `recordUsage` debits time from a time or combined allowance and data from a data or combined allowance. A combined package ends on whichever limit is reached first. Each call is idempotent on its key (`<key>:time` / `<key>:data` in the ledger).
 
-**Out of scope here (P2-DEV-05 engine):** merging overlapping sessions from two devices into account-level seconds (`recordUsage` expects the de-duplicated value), carrying overflow into the next entitlement (overflow beyond the remaining allowance is not debited), and a scheduled sweeper for validity expiry. `expireEntitlement` is the contract call that the sweeper will use.
+**Out of scope here (P2-DEV-05 engine):** merging overlapping sessions from two devices into account-level seconds (`recordUsage` expects the de-duplicated value), carrying overflow into the next entitlement (overflow beyond the remaining allowance is not debited), and a scheduled sweeper for validity expiry. `expireEntitlement` is the contract call that the sweeper will use. *(Implemented in P2-DEV-05: see `src/engine/` and `docs/VERIFICATION-P2-DEV-05.md`.)*
 
 ## 3. Defaults used for open decisions D1–D8
 

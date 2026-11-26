@@ -9,7 +9,9 @@ export type ContractErrorCode =
   | "duplicate_payment_reference"
   | "payment_not_found"
   | "payment_not_reversible"
-  | "entitlement_not_expirable";
+  | "entitlement_not_expirable"
+  | "session_not_found"
+  | "account_not_active";
 
 /** An expected business refusal the caller can show or log (never an invariant breach). */
 export class ContractError extends Error {
