@@ -1,0 +1,29 @@
+{
+  "name": "xcel-tech-neighbourhood-internet",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Xcel Tech Neighbourhood Internet (operated by Excel Palace Global Concept). P2-DEV-01 local placeholder bootstrap. Not for deployment.",
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "start": "next start -p 3000",
+    "typecheck": "tsc --noEmit",
+    "db:validate": "node scripts/validate-sql.mjs",
+    "smoke": "bash scripts/smoke.sh"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.0",
+    "@types/node": "22.20.7",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
+  }
+}
