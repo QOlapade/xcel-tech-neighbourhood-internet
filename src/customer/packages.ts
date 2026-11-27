@@ -5,8 +5,10 @@
 // constraint guarantees sellable rows are approved and priced). Every other row is shown with
 // an unmistakable ILLUSTRATIVE FIXTURE / DRAFT badge and is never presented as an offer.
 //
-// Checkout is CLOSED in this build for every package, approved or not: live payments and the
-// billing engine are later jobs (P2-DEV-05 / P2-DEV-06). Nothing here creates a payment.
+// Checkout is CLOSED on this page for every package, approved or not: the live-payments gate
+// is closed and no package has an approved price (D9). The P2-DEV-06 payment layer
+// (src/payments/, Paystack TEST MODE or the local test double) refuses every non-sellable
+// package with package_not_sellable. Nothing here creates a payment.
 import type { Db } from "../db/client.ts";
 import { seed } from "../db/migrate.ts";
 import type { Package, PackageType } from "../db/types.ts";
@@ -23,7 +25,7 @@ export const PRICE_SOURCE_BADGES: Record<PriceSource, string> = {
 export const CHECKOUT_CLOSED = {
   enabled: false as const,
   buttonLabel: "Checkout closed (development build)",
-  notice: "Live payments are closed. No payment can be taken yet: the billing engine and payment provider are later jobs (P2-DEV-05 / P2-DEV-06).",
+  notice: "Live payments are closed. No payment can be taken: no package has an approved price yet (Quadri's decision D9) and only Paystack test mode / a local test double exists for development (P2-DEV-06).",
 };
 
 export const CATALOGUE_NOTICE =

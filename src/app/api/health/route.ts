@@ -19,7 +19,7 @@ export function GET() {
     },
     integrations: {
       database: "local PGlite/PostgreSQL via src/db; wired to /portal (registration, OTP, devices), /dashboard and /packages (read-only)",
-      payments: "not connected; checkout closed (Paystack test mode pending Quadri)",
+      payments: "TEST MODE only: src/payments (local test double by default; Paystack test mode with an sk_test_ key). Live payments closed; seeded packages not sellable; /packages checkout closed",
       otp: "dev_stub only (no SMS sent); real provider pending Quadri (spend gate)",
       radius: "not connected (lab job later)",
       omadaController: "not connected",

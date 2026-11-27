@@ -1,7 +1,8 @@
 // Payment contract: server-priced intents, idempotent webhook ingestion with independent
 // server verification, transactional crediting, and append-only reversals.
-// Provider integration (Paystack test mode, signature checking) is P2-DEV-06; here the
-// caller passes `signatureValid` and a PaymentVerifier, so tests use a stub.
+// Provider integration (Paystack test mode, signature checking) lives in src/payments/
+// (P2-DEV-06): PaymentService checks the HMAC signature, then calls ingestPaymentWebhook with
+// `signatureValid` and a PaymentVerifier backed by the provider's server-side verify call.
 import { createHash } from "node:crypto";
 import type { Db, Queryable } from "./client.ts";
 import { pgError } from "./client.ts";
@@ -73,17 +74,59 @@ export interface WebhookInput {
   payload: Json;
 }
 
+/** Why a verified (signed) webhook did not credit. Checked in this order. */
+export type VerificationRejection =
+  | "reference_mismatch" | "provider_failed" | "provider_abandoned" | "provider_pending"
+  | "currency_mismatch" | "amount_mismatch";
+
 export interface WebhookOutcome {
   webhookId: number;
   result: WebhookResult;
   paymentId: string | null;
   entitlementId: string | null;
   trialStatus: TrialStatus | null;
+  /** Set only when result = 'rejected_verification'. */
+  rejection?: VerificationRejection;
 }
 
-function matchesVerification(p: PaymentTransaction, v: VerifiedPayment): boolean {
-  return v.status === "success" && v.reference === p.provider_reference
-    && v.amountMinor === p.amount_minor && v.currency === p.currency;
+/** Specific audit action written (next to payment.verification_rejected) for each rejection. */
+export const REJECTION_AUDIT_ACTIONS: Record<VerificationRejection, string> = {
+  reference_mismatch: "payment.reference_mismatch",
+  provider_failed: "payment.failed",
+  provider_abandoned: "payment.abandoned",
+  provider_pending: "payment.verification_pending",
+  currency_mismatch: "payment.currency_mismatch",
+  amount_mismatch: "payment.amount_mismatch",
+};
+
+/** null = every check matched exactly (status success, reference, currency, amount). */
+export function verificationRejection(p: PaymentTransaction, v: VerifiedPayment): VerificationRejection | null {
+  if (v.reference !== p.provider_reference) return "reference_mismatch";
+  if (v.status === "failed") return "provider_failed";
+  if (v.status === "abandoned") return "provider_abandoned";
+  if (v.status !== "success") return "provider_pending";
+  if (v.currency !== p.currency) return "currency_mismatch";
+  if (v.amountMinor !== p.amount_minor) return "amount_mismatch";
+  return null;
+}
+
+/**
+ * Stores a delivery whose signature did NOT verify, without parsing it: only the SHA-256 and
+ * length of the raw body are kept (never the unauthenticated content), and nothing else runs.
+ */
+export async function recordUnverifiedWebhook(
+  db: Queryable,
+  input: { provider: PaymentProvider; rawBodySha256: string; rawBodyLength: number; reason: string },
+): Promise<number> {
+  const [hook] = await db.query<{ id: number }>(
+    `INSERT INTO payment_webhooks
+       (provider, event_type, provider_reference, idempotency_key, signature_valid, payload, payload_sha256,
+        processing_result, processed_at)
+     VALUES ($1, 'unverified', NULL, $2, false, $3, $4, 'rejected_signature', now()) RETURNING id`,
+    [input.provider, `${input.provider}:unverified:${input.rawBodySha256}`,
+      { unparsed: true, reason: input.reason, raw_body_sha256: input.rawBodySha256, raw_body_length: input.rawBodyLength },
+      input.rawBodySha256]);
+  return hook.id;
 }
 
 async function finishWebhook(tx: Queryable, id: number, result: WebhookResult, paymentId: string | null) {
@@ -136,10 +179,13 @@ export async function ingestPaymentWebhook(db: Db, input: WebhookInput, verify: 
         return outcome("duplicate_ignored", payment.id);
       }
 
-      if (!matchesVerification(payment, verified)) {
+      const rejection = verificationRejection(payment, verified);
+      if (rejection) {
         // A confirmed failure/abandonment settles the charge (no access). Any other mismatch
-        // (amount, currency, reference, still pending) leaves it pending for reconciliation.
-        if ((verified.status === "failed" || verified.status === "abandoned") && verified.reference === payment.provider_reference) {
+        // (amount, currency, reference, still pending) leaves it pending and FLAGGED in
+        // audit_logs for reconciliation: it can never be credited, because every later
+        // delivery is re-verified with the provider and must match exactly.
+        if (rejection === "provider_failed" || rejection === "provider_abandoned") {
           await tx.query(
             `UPDATE payment_transactions
                 SET status = $2, verified_status = $2, verified_amount_minor = $3, verified_currency = $4,
@@ -148,10 +194,16 @@ export async function ingestPaymentWebhook(db: Db, input: WebhookInput, verify: 
         }
         await writeAudit(tx, {
           actor_type: "payment_webhook", action: "payment.verification_rejected", entity_type: "payment_transactions",
-          entity_id: payment.id, after_state: { verified: { ...verified } },
+          entity_id: payment.id, after_state: { verified: { ...verified }, rejection },
+        });
+        await writeAudit(tx, {
+          actor_type: "payment_webhook", action: REJECTION_AUDIT_ACTIONS[rejection], entity_type: "payment_transactions",
+          entity_id: payment.id,
+          before_state: { reference: payment.provider_reference, amount_minor: payment.amount_minor, currency: payment.currency },
+          after_state: { verified: { ...verified }, rejection, credited: false },
         });
         await finishWebhook(tx, hook.id, "rejected_verification", payment.id);
-        return outcome("rejected_verification", payment.id);
+        return { ...outcome("rejected_verification", payment.id), rejection };
       }
 
       await lockCustomer(tx, payment.customer_id);

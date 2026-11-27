@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Starts the built app on PORT (default 3000), checks HTTP 200 on every route and
 # /api/health, checks that the rendered /dashboard and /packages HTML visibly label
-# illustrative tariffs and closed payments, runs the P2-DEV-03 portal walkthrough and the
+# illustrative tariffs and closed payments, checks the P2-DEV-06 payment routes refuse
+# unauthenticated / unsigned requests and that .next/static holds no secret key strings,
+# runs the P2-DEV-03 portal walkthrough and the
 # P2-DEV-04 dashboard / catalogue walkthrough over real HTTP, then stops the server (whole
 # process group) so nothing is left running. The server uses a throwaway PGlite directory,
 # the OTP dev stub (no SMS), the local fixture viewer (DEV_FIXTURE_VIEWER=1) and a random
@@ -62,6 +64,26 @@ if curl -s "http://localhost:$PORT/packages" | grep -qF "₦"; then echo "HTML /
 code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:$PORT/api/packages/checkout")"
 echo "POST /api/packages/checkout -> $code (expect 403 live_payments_closed)"
 [ "$code" = "403" ] || status=1
+echo "--- P2-DEV-06 payment routes (local test double, no keys, zero network) ---"
+expect_code() { # label, expected code, curl args...
+  local label="$1" want="$2"; shift 2
+  local got
+  got="$(curl -s -o /dev/null -w '%{http_code}' "$@")"
+  if [ "$got" = "$want" ]; then echo "$label -> $got"; else echo "$label -> $got (want $want)"; status=1; fi
+}
+expect_code "POST /api/payments/initialize (signed out)" 401 -X POST -H 'content-type: application/json' \
+  -d '{"packageId":"00000000-0000-0000-0000-000000000000"}' "http://localhost:$PORT/api/payments/initialize"
+expect_code "POST /api/payments/webhook (bad signature)" 401 -X POST -H 'content-type: application/json' \
+  -H "x-paystack-signature: $(printf 'ab%.0s' $(seq 1 64))" -d '{"event":"charge.success","data":{"reference":"XCEL-TEST-SMOKE"}}' \
+  "http://localhost:$PORT/api/payments/webhook"
+expect_code "POST /api/payments/webhook (no signature)" 401 -X POST -d '{}' "http://localhost:$PORT/api/payments/webhook"
+expect_code "GET /api/payments/callback (unknown reference, read-only)" 404 "http://localhost:$PORT/api/payments/callback?reference=XCEL-TEST-SMOKE"
+expect_code "GET /api/payments/XCEL-TEST-SMOKE (signed out)" 401 "http://localhost:$PORT/api/payments/XCEL-TEST-SMOKE"
+if grep -rEl 'sk_(test|live)_[A-Za-z0-9]{6,}|PAYSTACK_SECRET_KEY|PAYSTACK_WEBHOOK_SECRET|local_test_double_whsec_' .next/static >/dev/null 2>&1; then
+  echo "SECRET-LIKE STRING FOUND in .next/static"; status=1
+else
+  echo ".next/static: no secret key strings ($(find .next/static -type f | wc -l) files scanned)"
+fi
 echo "--- portal walkthrough over HTTP (next start, throwaway PGlite dir) ---"
 node scripts/walkthrough-p2-dev-03.ts --url "http://localhost:$PORT" || status=1
 echo "--- dashboard + package catalogue walkthrough over HTTP ---"

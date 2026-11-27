@@ -326,7 +326,7 @@ The names are in `.env.example`, and **every value is blank**. Each value is **p
 | Variable | Purpose | Pending |
 |---|---|---|
 | `DATABASE_URL` | Local PostgreSQL connection | Local dev DB setup (P2-DEV-02) |
-| `PAYMENT_PROVIDER`, `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_CALLBACK_URL` | Payment layer, Paystack **test** keys | Quadri supplies test keys, or a recorded test double is used |
+| `PAYMENT_PROVIDER`, `PAYSTACK_SECRET_KEY`, `PAYSTACK_PUBLIC_KEY`, `PAYSTACK_WEBHOOK_SECRET`, `PAYMENT_CALLBACK_BASE_URL`, `PAYSTACK_API_BASE_URL` | Payment layer (`src/payments/`, P2-DEV-06), Paystack **test** keys only (`sk_live_` / `pk_live_` refused: `live_payments_closed`) | Quadri supplies test keys, or the local test double is used (default) |
 | `OTP_PROVIDER`, `OTP_PROVIDER_API_KEY`, `OTP_SENDER_ID` | SMS OTP | Provider choice + spend |
 | `PUBLIC_PORTAL_URL`, `ADMIN_PORTAL_URL` | Portal and admin addresses | Domain choice + spend |
 | `RADIUS_SHARED_SECRET`, `RADIUS_DYNAUTH_PORT` | FreeRADIUS ↔ NAS secret, Disconnect/CoA port | Lab job; generated locally, never committed |
