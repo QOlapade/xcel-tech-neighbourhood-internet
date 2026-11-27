@@ -11,7 +11,8 @@ This repository is in local development. It contains:
 - **the customer dashboard at `/dashboard` and the package catalogue at `/packages` (P2-DEV-04): the same Xcel Tech customer shell as `/portal`, backed by the database read models, with a LOCAL DEVELOPMENT FIXTURE VIEWER for a trial-exhausted and a paid fixture account, every tariff badged `ILLUSTRATIVE FIXTURE — NOT LIVE`, and checkout closed**
 - **the billing and trial entitlement engine in `src/engine/` (P2-DEV-05): deterministic integer accounting of time, decimal data and combined packages; connected time counted once per account across two devices; stacked packages, validity expiry, refunds and WAN / session interruptions; the full trial lifecycle. Library + tests + walkthrough only: it is not wired to RADIUS, Omada or a payment provider**
 - **the payment management service in `src/payments/` (P2-DEV-06): provider-independent, TEST MODE only (zero-network local test double by default, Paystack Test Mode adapter for `sk_test_` keys; any live key fails closed with `live_payments_closed`). Server-priced initialisation from the package row, HMAC-SHA512 webhook signature check, independent server-side verification of status / reference / currency / exact amount, exactly-once crediting through the P2-DEV-02 ledger, a read-only browser callback, and a logged no-op `authoriseAccess` hook for P2-DEV-08**
-- a local Next.js + TypeScript app with a Node.js health API (`/` and `/admin` are still labelled placeholders)
+- **the private administrator console at `/admin` and `/api/admin/*` (P2-DEV-07): scrypt-hashed admin accounts, an isolated signed `xt_admin_session` cookie (HttpOnly, SameSite=Strict), every admin route guarded and audited, an MFA hook (method still an open decision), and overview / customers / packages / payments / bandwidth / reports / audit tabs computed only from recorded rows. Customer disconnect is a logged stub; bandwidth settings are persisted config only (no Omada / RADIUS push); revenue is test / fixture payments only**
+- a local Next.js + TypeScript app with a Node.js health API (`/` is still a labelled placeholder)
 
 > **Private local development only.** Nothing here is deployed or published. **No SMS is ever sent:** the only OTP provider is a local development stub that shows its code on screen. The app takes no real payments (the P2-DEV-06 payment layer is test mode only and every seeded package is refused as `package_not_sellable`) and controls no network access (registering a device does not switch on internet or start the trial clock). Portal text marked **[Draft placeholder copy]** waits for Bola's sign-off. Package data is labelled **ILLUSTRATIVE FIXTURES ONLY**: these are not approved tariffs, carry no prices and cannot be bought (checkout is disabled; `POST /api/packages/checkout` always answers 403 `live_payments_closed`). Nothing has been installed on the Dell OptiPlex 3050.
 
@@ -27,6 +28,8 @@ This repository is in local development. It contains:
 | `docs/VERIFICATION-P2-DEV-04.md` | **Dashboard and catalogue reference + P2-DEV-04 verification output**: routes, fixture accounts, price-source rule, placeholders, screenshot URLs |
 | `src/engine/` | **P2-DEV-05 billing and trial entitlement engine**: `units.ts` (decimal units, safe-integer guards), `options.ts` (server clock, clock-skew and open-outage tolerances), `intervals.ts` (interval union), `allocation.ts` (grant order + spill), `lifecycle.ts` (7-phase state machine + edges), `engine.ts` (transactional session start, accounting ticks, interruptions, validity sweep, balance read model) |
 | `docs/VERIFICATION-P2-DEV-05.md` | **Engine reference + P2-DEV-05 verification**: design, rules, acceptance-table traceability to test names, command output |
+| `src/admin/`, `src/app/admin/`, `src/app/api/admin/` | **P2-DEV-07 private admin console**: auth (`password.ts`, `session.ts`, `auth.ts`, `mfa-hook.ts`), figures and reports (`figures.ts`), customer / package / payment / bandwidth controls, the disconnect stub (`disconnect-hook.ts`), local console fixtures (`dev-seed.ts`) |
+| `docs/VERIFICATION-P2-DEV-07.md` | **Admin console reference + P2-DEV-07 verification**: auth design, network-isolation requirement, env vars, API, decisions for Quadri, screenshot steps |
 | `scripts/walkthrough-p2-dev-05.ts` | `npm run walkthrough:p2dev05`: trial -> payments -> two devices -> WAN outage -> combined limit -> later trial -> stacking (D4) -> kept trial (D6) -> expiry / refund (D7) -> SWE review fixes |
 | `src/payments/` | **P2-DEV-06 payment layer** (server only): `config.ts` (env, live-key refusal), `provider.ts` (interface), `local-test-double.ts`, `paystack-test.ts`, `signature.ts` (HMAC-SHA512), `access-hook.ts` (no-op `authoriseAccess` for P2-DEV-08), `service.ts` (`PaymentService`), `handlers.ts` + `context.ts` (HTTP) |
 | `src/app/api/payments/` | `POST initialize`, `POST webhook`, `GET callback` (read-only), `GET [reference]` (owner status) |
@@ -81,7 +84,7 @@ Health endpoint:
 
 ```bash
 curl -s http://localhost:3000/api/health
-# {"status":"ok","service":"Xcel Tech Neighbourhood Internet", ..., "job":"P2-DEV-04", "dataModel":{"version":"1.1","moduleGroups":10,"tableCount":20,...}}
+# {"status":"ok","service":"Xcel Tech Neighbourhood Internet", ..., "job":"P2-DEV-07", "dataModel":{"version":"1.1","moduleGroups":10,"tableCount":20,...}}
 ```
 
 ## Customer portal (P2-DEV-03)
@@ -146,6 +149,21 @@ Full rules, design notes and the acceptance traceability table are in `docs/VERI
 - `/packages` is unchanged: checkout stays closed and `POST /api/packages/checkout` still answers 403 `live_payments_closed`.
 
 Env vars, architecture, invariants and verification are in `docs/VERIFICATION-P2-DEV-06.md`. Walkthrough: `npm run walkthrough:p2dev06`.
+
+## Private admin console (P2-DEV-07)
+
+`/admin` is the operator console. **It is private and local only: `/admin` and `/api/admin/*` must never be reachable from the guest Wi-Fi network or the public portal hostname** (see the network-isolation section of `docs/VERIFICATION-P2-DEV-07.md`).
+
+- **Sign-in.** Admin accounts live in `admin_users` with an scrypt hash (`N=16384, r=8, p=1`, random salt). The first owner account is created once from `ADMIN_BOOTSTRAP_EMAIL` / `ADMIN_BOOTSTRAP_PASSWORD` (12+ characters, set in `.env.local`; never committed). Sessions use their own cookie `xt_admin_session` (8 h, HttpOnly, SameSite=Strict, Secure under production) signed with `ADMIN_SESSION_SECRET`, which must differ from `CUSTOMER_SESSION_SECRET`. A customer portal cookie never opens an admin route. Five failed sign-ins for one account within 15 minutes lock that account's sign-in (429) for the rest of the window. Login, logout, failed login and lockout are all written to `audit_logs`. MFA is a hook only: the method (TOTP or WebAuthn) is an open decision for Quadri.
+- **Tabs.** Overview (today's WAT revenue labelled `TEST / FIXTURE PAYMENTS ONLY — LIVE PAYMENTS CLOSED`, customers, devices, data and time consumed, open payment flags), Customers (inspect, suspend / unsuspend, remove a device, disconnect **stub**), Packages (create / edit drafts; admins cannot approve tariffs or make anything sellable until Quadri sets prices, D9), Payments (reconcile flagged rows without editing them; test-mode reversals as new ledger rows, no provider refund), Bandwidth (`PERSISTED CONFIG ONLY — NO LIVE OMADA / RADIUS PUSH`), Reports (usage by date range), Audit log.
+- **Every figure is computed from recorded rows.** No totals are invented. Every mutation needs a reason and writes an audit row.
+- **Local fixtures.** Under `npm run dev` (or `ADMIN_LOCAL_DEV_SEED=1`), the first authenticated visit seeds fictional fixture customers, one open fixture session and one flagged test payment so the console has something to show.
+
+```bash
+# .env.local (local only):  ADMIN_BOOTSTRAP_EMAIL=you@example.local  ADMIN_BOOTSTRAP_PASSWORD=<12+ chars>
+npm run dev            # then open http://localhost:3000/admin
+npm run walkthrough:p2dev07
+```
 
 ## Database
 
@@ -213,7 +231,8 @@ The suite covers: clean migrations (all 20 tables); fixture labelling; duplicate
 | Domain | `PUBLIC_PORTAL_URL`, `ADMIN_PORTAL_URL` |
 | RADIUS / Controller | `RADIUS_SHARED_SECRET`, `RADIUS_DYNAUTH_PORT`, `OMADA_CONTROLLER_URL`, `OMADA_CONTROLLER_CLIENT_ID`, `OMADA_CONTROLLER_CLIENT_SECRET` |
 | Jobs | `REDIS_URL` |
-| Sessions / admin | `ADMIN_SESSION_SECRET`, `CUSTOMER_SESSION_SECRET` (required under production; random per process in dev), `PORTAL_INSECURE_COOKIES` (plain-http LAN testing only) |
+| Sessions | `ADMIN_SESSION_SECRET`, `CUSTOMER_SESSION_SECRET` (required under production, must differ; random per process in dev), `PORTAL_INSECURE_COOKIES` (plain-http LAN testing only) |
+| Admin console (P2-DEV-07) | `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD`, `ADMIN_BOOTSTRAP_DISPLAY_NAME` (first owner account, created once), `ADMIN_LOCAL_DEV_SEED` (1 = console fixtures under NODE_ENV=production, local only), `ADMIN_INSECURE_COOKIES` (plain-http LAN testing only) |
 | Local fixtures | `DEV_FIXTURE_VIEWER` (1 = dashboard fixture viewer + illustrative catalogue auto-seed under NODE_ENV=production; local runs only) |
 
 ## Hardware discovery commands (from the share)

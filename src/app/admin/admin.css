@@ -1,0 +1,111 @@
+/* Xcel Tech PRIVATE admin console (P2-DEV-07). Signet brand kit from public/brand/xceltech/ (unchanged):
+   Oxblood #6E1A28 primary, Gold #C6A35A accent only (never text on light grounds), Ivory #F3EBE1,
+   Ink #1A1210, Paper #FAF6F1. Cinzel Bold for short display lines, Source Sans 3 for UI.
+   Desktop-first (1280x800) with a single-column layout under 900px. */
+@font-face { font-family: "Cinzel"; font-weight: 700; font-display: swap;
+  src: url("/brand/xceltech/fonts/Cinzel-Bold.ttf") format("truetype"); }
+@font-face { font-family: "Source Sans 3"; font-weight: 400; font-display: swap;
+  src: url("/brand/xceltech/fonts/SourceSans3-Regular.ttf") format("truetype"); }
+@font-face { font-family: "Source Sans 3"; font-weight: 600; font-display: swap;
+  src: url("/brand/xceltech/fonts/SourceSans3-Semibold.ttf") format("truetype"); }
+@font-face { font-family: "Source Sans 3"; font-weight: 700; font-display: swap;
+  src: url("/brand/xceltech/fonts/SourceSans3-Bold.ttf") format("truetype"); }
+
+.xa {
+  --oxblood: #6E1A28; --gold: #C6A35A; --ivory: #F3EBE1; --ink: #1A1210; --paper: #FAF6F1;
+  --oxblood-soft: #8B535A; --line: #E4D8CA; --gold-soft: #F3E6C8; --muted: #5C4B46;
+  min-height: 100vh; background: var(--paper); color: var(--ink);
+  font-family: "Source Sans 3", system-ui, sans-serif; font-size: 15px; line-height: 1.45;
+}
+.xa *, .xa *::before, .xa *::after { box-sizing: border-box; }
+.xa a { color: var(--oxblood); }
+
+.xa-privbar {
+  background: var(--ink); color: var(--ivory); font-size: 12px; font-weight: 600; letter-spacing: 0.06em;
+  text-align: center; padding: 7px 16px; border-bottom: 2px solid var(--gold);
+}
+.xa-privbar strong { color: var(--gold); }
+
+.xa-top { background: var(--oxblood); color: var(--ivory); }
+.xa-top-inner { max-width: 1280px; margin: 0 auto; padding: 10px 24px; display: flex; align-items: center; gap: 16px; }
+.xa-logo { display: block; width: 150px; height: auto; }
+.xa-title { font-family: "Cinzel", serif; font-weight: 700; font-size: 17px; letter-spacing: 0.06em; margin: 0; }
+.xa-top-spacer { flex: 1; }
+.xa-who { font-size: 13px; text-align: right; line-height: 1.25; }
+.xa-who small { display: block; opacity: 0.85; }
+
+.xa-shell { max-width: 1280px; margin: 0 auto; display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px; padding: 18px 24px 40px; }
+.xa .xa-side { display: flex; flex-direction: column; gap: 2px; padding: 0; background: none; position: sticky; top: 12px; align-self: start; }
+.xa-side a {
+  display: block; padding: 8px 12px; border-radius: 8px; text-decoration: none; color: var(--ink); font-weight: 600; font-size: 14px;
+}
+.xa-side a[aria-current="page"] { background: var(--oxblood); color: var(--ivory); }
+.xa-side a:not([aria-current="page"]):hover { background: var(--ivory); }
+.xa-side hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; width: 100%; }
+.xa .xa-main { max-width: none; margin: 0; padding: 0; min-width: 0; }
+
+.xa h1 { font-family: "Cinzel", serif; color: var(--oxblood); font-size: 24px; margin: 0 0 4px; letter-spacing: 0.02em; }
+.xa h2 { font-size: 17px; color: var(--oxblood); margin: 0 0 8px; }
+.xa-lead { margin: 0 0 14px; color: var(--muted); }
+
+.xa-card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 2px rgba(26,18,16,.05); }
+.xa-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+.xa-metric { background: #fff; border: 1px solid var(--line); border-top: 4px solid var(--oxblood); border-radius: 12px; padding: 14px; }
+.xa-metric .k { font-size: 12px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+.xa-metric .v { font-size: 30px; font-weight: 700; color: var(--oxblood); line-height: 1.1; margin: 6px 0 4px; }
+.xa-metric .s { font-size: 13px; color: var(--muted); }
+.xa-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+
+.xa-badge { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+  border-radius: 4px; padding: 1px 6px; vertical-align: middle; white-space: nowrap; }
+.xa-badge-test { color: var(--oxblood); background: var(--gold-soft); border: 1px dashed var(--oxblood-soft); }
+.xa-badge-fixture { color: var(--oxblood); background: var(--gold-soft); border: 1px solid var(--gold); }
+.xa-badge-ok { color: #1A1210; background: #EFE7DC; border: 1px solid #CDBFB1; }
+.xa-badge-warn { color: #fff; background: var(--oxblood); }
+.xa-badge-ink { color: var(--ivory); background: var(--ink); }
+
+.xa table.xa-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.xa .xa-table th, .xa .xa-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.xa .xa-table th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: var(--ivory); }
+.xa .xa-table td.num, .xa .xa-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.xa-scroll { overflow-x: auto; }
+.xa code, .xa .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+.xa-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px 12px; align-items: end; }
+.xa-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 600; }
+.xa-form .wide { grid-column: 1 / -1; }
+.xa input, .xa select, .xa textarea {
+  font: inherit; font-size: 14px; color: var(--ink); background: var(--paper); border: 1.5px solid #CDBFB1; border-radius: 8px; padding: 7px 9px; min-height: 36px;
+}
+.xa input:focus, .xa select:focus, .xa textarea:focus { outline: 3px solid rgba(198,163,90,.55); outline-offset: 1px; border-color: var(--oxblood); }
+.xa-btn { font: inherit; font-weight: 700; font-size: 14px; color: #fff; background: var(--oxblood); border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; min-height: 36px; }
+.xa-btn:disabled { opacity: .55; cursor: not-allowed; }
+.xa-btn-ghost { color: var(--oxblood); background: #fff; border: 1.5px solid var(--oxblood); }
+.xa-btn-sm { font-size: 13px; padding: 4px 10px; min-height: 30px; }
+.xa-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.xa-inline { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.xa-note { border-left: 4px solid var(--gold); background: var(--ivory); padding: 10px 12px; border-radius: 6px; font-size: 13.5px; margin: 0 0 14px; }
+.xa-note-ink { border-left-color: var(--oxblood); }
+.xa-msg { font-size: 13px; margin-top: 6px; }
+.xa-msg.err { color: var(--oxblood); font-weight: 700; }
+.xa-muted { color: var(--muted); font-size: 13px; }
+.xa dl.xa-dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 14px; }
+.xa .xa-dl dt { color: var(--muted); font-weight: 600; }
+.xa .xa-dl dd { margin: 0; }
+
+.xa-login { max-width: 440px; margin: 40px auto; }
+.xa-login .xa-card { padding: 22px; }
+.xa-login .xa-form { grid-template-columns: 1fr; }
+
+.xa .xa-foot { max-width: 1280px; margin: 0 auto; padding: 14px 24px 28px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); }
+
+@media (max-width: 900px) {
+  .xa-shell { grid-template-columns: 1fr; padding: 12px; }
+  .xa .xa-side { flex-direction: row; overflow-x: auto; position: static; gap: 4px; }
+  .xa-side a { white-space: nowrap; }
+  .xa-side hr { display: none; }
+  .xa-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .xa-grid2 { grid-template-columns: 1fr; }
+  .xa-top-inner { padding: 10px 12px; flex-wrap: wrap; }
+  .xa-title { font-size: 15px; }
+}

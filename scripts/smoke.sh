@@ -3,6 +3,8 @@
 # /api/health, checks that the rendered /dashboard and /packages HTML visibly label
 # illustrative tariffs and closed payments, checks the P2-DEV-06 payment routes refuse
 # unauthenticated / unsigned requests and that .next/static holds no secret key strings,
+# checks the P2-DEV-07 private admin gate (/admin renders the sign-in gate, every /api/admin/*
+# route refuses unauthenticated and customer-session requests, no data is rendered signed out),
 # runs the P2-DEV-03 portal walkthrough and the
 # P2-DEV-04 dashboard / catalogue walkthrough over real HTTP, then stops the server (whole
 # process group) so nothing is left running. The server uses a throwaway PGlite directory,
@@ -22,6 +24,10 @@ export DEV_FIXTURE_VIEWER=1
 CUSTOMER_SESSION_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
 export CUSTOMER_SESSION_SECRET
 unset DATABASE_URL
+ADMIN_SESSION_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+export ADMIN_SESSION_SECRET
+# No admin account exists on the smoke server: nothing can sign in, so only the gate is checked.
+unset ADMIN_BOOTSTRAP_EMAIL ADMIN_BOOTSTRAP_PASSWORD ADMIN_LOCAL_DEV_SEED
 
 setsid npx next start -p "$PORT" >"$LOG" 2>&1 &
 PGID=$!
@@ -83,6 +89,32 @@ if grep -rEl 'sk_(test|live)_[A-Za-z0-9]{6,}|PAYSTACK_SECRET_KEY|PAYSTACK_WEBHOO
   echo "SECRET-LIKE STRING FOUND in .next/static"; status=1
 else
   echo ".next/static: no secret key strings ($(find .next/static -type f | wc -l) files scanned)"
+fi
+echo "--- P2-DEV-07 private admin console (gate only; no admin account on the smoke server) ---"
+expect_html /admin "PRIVATE ADMIN CONSOLE" 1
+expect_html /admin "NEVER EXPOSE ON GUEST NETWORK" 1
+expect_html /admin "Admin sign-in" 1
+expect_html /admin "MFA not yet enabled" 1
+if curl -s "http://localhost:$PORT/admin" | grep -qE 'data-testid="(overview-metrics|customers-table|audit-table)"'; then
+  echo "HTML /admin renders console data while signed out"; status=1
+else
+  echo "HTML /admin (signed out): sign-in gate only, no console data"
+fi
+for path in /api/admin/session /api/admin/overview /api/admin/customers /api/admin/packages /api/admin/payments \
+  /api/admin/settings/bandwidth /api/admin/reports/usage /api/admin/audit-logs; do
+  expect_code "GET $path (unauthenticated)" 401 "http://localhost:$PORT$path"
+done
+expect_code "POST /api/admin/packages (unauthenticated)" 401 -X POST -H 'content-type: application/json' -d '{"code":"SMOKE"}' "http://localhost:$PORT/api/admin/packages"
+expect_code "PUT /api/admin/settings/bandwidth (unauthenticated)" 401 -X PUT -H 'content-type: application/json' -d '{}' "http://localhost:$PORT/api/admin/settings/bandwidth"
+expect_code "POST /api/admin/customers/:id/disconnect (unauthenticated)" 401 -X POST -H 'content-type: application/json' -d '{"reason":"x"}' \
+  "http://localhost:$PORT/api/admin/customers/00000000-0000-4000-8000-000000000000/disconnect"
+expect_code "GET /api/admin/overview (customer portal cookie only)" 403 -H "cookie: xt_portal_session=not-an-admin-session" "http://localhost:$PORT/api/admin/overview"
+expect_code "POST /api/admin/login (no such admin)" 401 -X POST -H 'content-type: application/json' \
+  -d '{"email":"nobody@xceltech.local","password":"not-a-real-password"}' "http://localhost:$PORT/api/admin/login"
+if grep -rEl 'ADMIN_SESSION_SECRET|ADMIN_BOOTSTRAP_PASSWORD|scrypt\$N=' .next/static >/dev/null 2>&1; then
+  echo "ADMIN SECRET-LIKE STRING FOUND in .next/static"; status=1
+else
+  echo ".next/static: no admin secret / hash strings"
 fi
 echo "--- portal walkthrough over HTTP (next start, throwaway PGlite dir) ---"
 node scripts/walkthrough-p2-dev-03.ts --url "http://localhost:$PORT" || status=1
