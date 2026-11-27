@@ -7,9 +7,13 @@
 // sessions a real implementation would target. The admin handler records the request in
 // audit_logs (admin.customer_disconnect_requested) with this result.
 //
-// P2-DEV-08 replaces it with an implementation of the same interface that sends the
-// Disconnect-Request, records network_events ('disconnect_request_sent', 'dynauth_ack' ...)
-// and radius_sessions.disconnect_result. Nothing in P2-DEV-07 depends on that being built.
+// P2-DEV-08 adds LabDisconnectHook (src/radius/hooks.ts), used only when RADIUS_MODE=lab_udp:
+// it sends a real RFC 5176 Disconnect-Request to the (loopback-only) NAS for every open
+// session, records network_events ('disconnect_request_sent', 'dynauth_ack' ...) and
+// radius_sessions.disconnect_result through the caller's transaction (DisconnectHookContext).
+// With RADIUS_MODE unset this stub stays the default and nothing touches the network.
+import type { Queryable } from "../db/client.ts";
+
 export interface DisconnectRequest {
   customerId: string;
   adminUserId: string;
@@ -23,8 +27,11 @@ export type DisconnectResult =
   | { mode: "stub_noop"; sent: false; queuedForRadius: false; sessionsTargeted: number; note: string }
   | { mode: "radius_dynauth"; sent: boolean; queuedForRadius: boolean; sessionsTargeted: number; note: string };
 
+/** The admin action's open transaction (customer row locked): hooks that record rows write through it. */
+export interface DisconnectHookContext { tx: Queryable }
+
 export interface DisconnectHook {
-  requestDisconnect(request: DisconnectRequest): Promise<DisconnectResult>;
+  requestDisconnect(request: DisconnectRequest, ctx?: DisconnectHookContext): Promise<DisconnectResult>;
 }
 
 export const DISCONNECT_STUB_NOTE =

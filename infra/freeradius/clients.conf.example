@@ -1,0 +1,16 @@
+# Xcel Tech — FreeRADIUS clients (P2-DEV-08 LAB TEMPLATE). Loopback only.
+#
+# The secret is read from the environment at start-up ($ENV{...}); never write a real secret
+# into this file or the repo. The P2-DEV-08 lab script exports a clearly named lab-only value.
+#
+# Deployment (P2-DEV-14, NOT this job): one client block per Omada NAS (the Controller / EAP
+# management address on the management VLAN), each with its own long random secret, and
+# require_message_authenticator = yes (BlastRADIUS, CVE-2024-3596).
+client xcel-lab-loopback {
+	ipaddr = 127.0.0.1
+	proto = udp
+	secret = $ENV{RADIUS_SHARED_SECRET}
+	require_message_authenticator = yes
+	shortname = xcel-lab-nas
+	nas_type = other
+}

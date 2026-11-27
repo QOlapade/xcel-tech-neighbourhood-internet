@@ -3,9 +3,10 @@
 // PaymentService calls authoriseAccess() ONLY after a payment was verified on the server and
 // the entitlement was credited (committed). In this build the default hook is a logged no-op:
 // it writes an `access.authorise_hook_noop` audit row and returns authorised: false. It does
-// NOT switch on internet access, talk to FreeRADIUS / Omada, or send CoA. P2-DEV-08 replaces it
-// with an implementation of the same interface; until then nobody gets network access from
-// a payment.
+// NOT switch on internet access, talk to FreeRADIUS / Omada, or send CoA. It stays the default.
+// P2-DEV-08 adds LabAccessHook (src/radius/hooks.ts), selected only by RADIUS_MODE=lab_udp: it
+// sends an RFC 5176 CoA-Request to a LOOPBACK lab NAS for an open session (or records
+// ready-for-auth). No live NAS / Omada is ever targeted from this build.
 import type { Queryable } from "../db/client.ts";
 import { writeAudit } from "../db/common.ts";
 

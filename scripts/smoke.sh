@@ -5,7 +5,8 @@
 # unauthenticated / unsigned requests and that .next/static holds no secret key strings,
 # checks the P2-DEV-07 private admin gate (/admin renders the sign-in gate, every /api/admin/*
 # route refuses unauthenticated and customer-session requests, no data is rendered signed out),
-# runs the P2-DEV-03 portal walkthrough and the
+# checks the P2-DEV-08 internal RADIUS bridge answers 503 while RADIUS_MODE is unset and that no
+# RADIUS secret name reaches .next/static, runs the P2-DEV-03 portal walkthrough and the
 # P2-DEV-04 dashboard / catalogue walkthrough over real HTTP, then stops the server (whole
 # process group) so nothing is left running. The server uses a throwaway PGlite directory,
 # the OTP dev stub (no SMS), the local fixture viewer (DEV_FIXTURE_VIEWER=1) and a random
@@ -24,6 +25,7 @@ export DEV_FIXTURE_VIEWER=1
 CUSTOMER_SESSION_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
 export CUSTOMER_SESSION_SECRET
 unset DATABASE_URL
+unset RADIUS_MODE RADIUS_SHARED_SECRET RADIUS_COA_SECRET RADIUS_BRIDGE_TOKEN
 ADMIN_SESSION_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
 export ADMIN_SESSION_SECRET
 # No admin account exists on the smoke server: nothing can sign in, so only the gate is checked.
@@ -115,6 +117,17 @@ if grep -rEl 'ADMIN_SESSION_SECRET|ADMIN_BOOTSTRAP_PASSWORD|scrypt\$N=' .next/st
   echo "ADMIN SECRET-LIKE STRING FOUND in .next/static"; status=1
 else
   echo ".next/static: no admin secret / hash strings"
+fi
+echo "--- P2-DEV-08 internal RADIUS bridge refuses when RADIUS is not configured (default) ---"
+# The smoke server runs with RADIUS_MODE unset: the bridge is never usable, with or without a token.
+expect_code "POST /api/internal/radius/authorize (no token)" 503 -X POST -H 'content-type: application/json' -d '{}' "http://localhost:$PORT/api/internal/radius/authorize"
+expect_code "POST /api/internal/radius/accounting (no token)" 503 -X POST -H 'content-type: application/json' -d '{}' "http://localhost:$PORT/api/internal/radius/accounting"
+expect_code "POST /api/internal/radius/authorize (guessed token)" 503 -X POST -H 'content-type: application/json' \
+  -H 'x-radius-bridge-token: guessed' -d '{}' "http://localhost:$PORT/api/internal/radius/authorize"
+if grep -rEl 'RADIUS_SHARED_SECRET|RADIUS_COA_SECRET|RADIUS_BRIDGE_TOKEN' .next/static >/dev/null 2>&1; then
+  echo "RADIUS SECRET NAME FOUND in .next/static"; status=1
+else
+  echo ".next/static: no RADIUS secret names"
 fi
 echo "--- portal walkthrough over HTTP (next start, throwaway PGlite dir) ---"
 node scripts/walkthrough-p2-dev-03.ts --url "http://localhost:$PORT" || status=1

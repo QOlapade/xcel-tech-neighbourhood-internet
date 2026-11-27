@@ -1,0 +1,55 @@
+# Xcel Tech — FreeRADIUS virtual server (P2-DEV-08 LAB). LOOPBACK ONLY.
+#
+# Lab ports 18121/udp (auth) and 18131/udp (acct) on 127.0.0.1 so the lab never collides with,
+# or is mistaken for, a real 1812/1813 service. Deployment (P2-DEV-14) listens on 1812/1813 on
+# the management VLAN address only; the NAS's RFC 5176 Dynamic Authorization server is
+# 3799/udp on the Omada side (the session worker sends Disconnect / CoA there, not FreeRADIUS).
+#
+# Every decision is made by the app from recorded DB entitlements through rlm_rest.
+server xcel-lab {
+	listen {
+		type = auth
+		ipaddr = 127.0.0.1
+		port = 18121
+	}
+	listen {
+		type = acct
+		ipaddr = 127.0.0.1
+		port = 18131
+	}
+
+	authorize {
+		update control {
+			&REST-HTTP-Header := "X-Radius-Bridge-Token: $ENV{RADIUS_BRIDGE_TOKEN}"
+		}
+		rest
+		if (ok || updated) {
+			update control {
+				&Auth-Type := Accept
+			}
+		}
+		else {
+			update control {
+				&Auth-Type := Reject
+			}
+		}
+	}
+
+	authenticate {
+	}
+
+	preacct {
+	}
+
+	accounting {
+		update control {
+			&REST-HTTP-Header := "X-Radius-Bridge-Token: $ENV{RADIUS_BRIDGE_TOKEN}"
+		}
+		rest
+	}
+
+	post-auth {
+		Post-Auth-Type REJECT {
+		}
+	}
+}

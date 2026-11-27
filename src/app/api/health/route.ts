@@ -21,7 +21,7 @@ export function GET() {
       database: "local PGlite/PostgreSQL via src/db; wired to /portal (registration, OTP, devices), /dashboard and /packages (read-only)",
       payments: "TEST MODE only: src/payments (local test double by default; Paystack test mode with an sk_test_ key). Live payments closed; seeded packages not sellable; /packages checkout closed",
       otp: "dev_stub only (no SMS sent); real provider pending Quadri (spend gate)",
-      radius: "not connected (lab job later)",
+      radius: "loopback lab only (P2-DEV-08, src/radius): off unless RADIUS_MODE=lab_udp; no live NAS / Omada",
       omadaController: "not connected",
     },
     time: new Date().toISOString(),

@@ -1,0 +1,39 @@
+# Xcel Tech — rlm_rest bridge to the Node.js RADIUS API (P2-DEV-08 LAB TEMPLATE).
+#
+# FreeRADIUS posts every Access-Request / Accounting-Request as JSON (body = 'json') to the
+# internal bridge; the app decides from the recorded DB entitlements (src/radius/bridge.ts):
+#   authorize:  200 + {"reply:Session-Timeout": ..} -> ok/updated | 401 + {"reply:Reply-Message": ..} -> reject
+#   accounting: 204 -> ok | 500 -> fail (no Accounting-Response, the NAS retransmits)
+# The X-Radius-Bridge-Token header is added by the virtual server (sites-available/xcel-lab).
+# RADIUS_BRIDGE_URL must be a loopback / management-VLAN URL, never reachable from a guest network.
+rest {
+	tls {
+	}
+	connect_uri = "$ENV{RADIUS_BRIDGE_URL}"
+
+	authorize {
+		uri = "${..connect_uri}/api/internal/radius/authorize"
+		method = 'post'
+		body = 'json'
+		tls = ${..tls}
+		timeout = 3
+	}
+	accounting {
+		uri = "${..connect_uri}/api/internal/radius/accounting"
+		method = 'post'
+		body = 'json'
+		tls = ${..tls}
+		timeout = 3
+	}
+
+	pool {
+		start = 1
+		min = 1
+		max = 4
+		spare = 1
+		uses = 0
+		retry_delay = 30
+		lifetime = 0
+		idle_timeout = 60
+	}
+}

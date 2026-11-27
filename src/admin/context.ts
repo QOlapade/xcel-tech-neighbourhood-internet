@@ -1,11 +1,13 @@
 // Process-wide AdminContext for the Next.js server: the portal's single database handle, the
 // admin session secret (ADMIN_SESSION_SECRET), the MFA hook (no-op: method is an open decision)
-// and the disconnect hook (stub until P2-DEV-08). On first use it creates the bootstrap admin
+// and the disconnect hook (zero-network stub by default; RADIUS_MODE=lab_udp -> P2-DEV-08 lab
+// RFC 5176 Disconnect-Request to a loopback NAS, see src/radius/hooks.ts). On first use it creates the bootstrap admin
 // from ADMIN_BOOTSTRAP_EMAIL / ADMIN_BOOTSTRAP_PASSWORD when both are set.
 import { getPortalContext } from "../portal/context.ts";
 import { ensureBootstrapAdmin, type AdminContext } from "./auth.ts";
 import { adminDevSeedEnabled } from "./dev-seed.ts";
-import { StubDisconnectHook, type DisconnectHook } from "./disconnect-hook.ts";
+import { createDisconnectHook } from "../radius/hooks.ts";
+import type { DisconnectHook } from "./disconnect-hook.ts";
 import { NoopMfaHook } from "./mfa-hook.ts";
 import { adminSessionSecret } from "./session.ts";
 
@@ -26,7 +28,7 @@ export async function getAdminContext(): Promise<AdminContext> {
     sessionSecret: () => adminSessionSecret(),
     secureCookies: process.env.NODE_ENV === "production" && process.env.ADMIN_INSECURE_COOKIES !== "1",
     mfaHook: new NoopMfaHook(),
-    disconnectHook: (g.__xtDisconnectHook ??= new StubDisconnectHook()),
+    disconnectHook: (g.__xtDisconnectHook ??= createDisconnectHook(portal.db)),
     devSeed: adminDevSeedEnabled(),
   };
 }

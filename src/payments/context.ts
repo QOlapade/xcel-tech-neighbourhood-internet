@@ -7,6 +7,7 @@ import { loadPaymentConfig } from "./config.ts";
 import type { PaymentContext } from "./handlers.ts";
 import { createPaymentProvider } from "./index.ts";
 import { PaymentService } from "./service.ts";
+import { createAccessHook } from "../radius/hooks.ts";
 
 const g = globalThis as typeof globalThis & { __xtPaymentService?: PaymentService };
 
@@ -20,6 +21,8 @@ export async function getPaymentContext(): Promise<PaymentContext> {
       const config = loadPaymentConfig();
       g.__xtPaymentService = new PaymentService({
         db: portal.db, provider: createPaymentProvider(config), callbackBaseUrl: config.callbackBaseUrl,
+        // Logged no-op by default; RADIUS_MODE=lab_udp -> P2-DEV-08 lab CoA hook (loopback only).
+        accessHook: createAccessHook(portal.db),
       });
       return g.__xtPaymentService;
     },

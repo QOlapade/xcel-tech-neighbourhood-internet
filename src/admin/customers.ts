@@ -87,9 +87,11 @@ async function openSessionIds(tx: Queryable, customerId: string, deviceId?: stri
   return rows.map((r) => r.id);
 }
 
-async function callHook(hook: DisconnectHook, req: DisconnectRequest): Promise<DisconnectResult | { mode: "hook_error"; sent: false; error: string }> {
+async function callHook(
+  hook: DisconnectHook, req: DisconnectRequest, tx: Queryable,
+): Promise<DisconnectResult | { mode: "hook_error"; sent: false; error: string }> {
   try {
-    return await hook.requestDisconnect(req);
+    return await hook.requestDisconnect(req, { tx });
   } catch (err) {
     return { mode: "hook_error", sent: false, error: (err as Error).message };
   }
@@ -112,7 +114,7 @@ export async function setCustomerSuspended(
     if (input.suspend) {
       const ids = await openSessionIds(tx, before.id);
       disconnect = await callHook(hook, { customerId: before.id, adminUserId: input.adminUserId, reason: input.reason,
-        activeSessionIds: ids, trigger: "customer_suspended" });
+        activeSessionIds: ids, trigger: "customer_suspended" }, tx);
     }
     await adminAudit(tx, {
       adminUserId: input.adminUserId, action: input.suspend ? "admin.customer_suspended" : "admin.customer_unsuspended",
@@ -138,7 +140,7 @@ export async function removeCustomerDevice(
       [device.customer_id, device.id, device.mac_address, { reason: input.reason, removed_by: "admin", admin_user_id: input.adminUserId }]);
     const ids = await openSessionIds(tx, input.customerId, device.id);
     const disconnect = ids.length
-      ? await callHook(hook, { customerId: input.customerId, adminUserId: input.adminUserId, reason: input.reason, activeSessionIds: ids, trigger: "device_removed" })
+      ? await callHook(hook, { customerId: input.customerId, adminUserId: input.adminUserId, reason: input.reason, activeSessionIds: ids, trigger: "device_removed" }, tx)
       : null;
     await adminAudit(tx, {
       adminUserId: input.adminUserId, action: "admin.device_removed", entityType: "registered_devices", entityId: device.id,
@@ -156,7 +158,7 @@ export async function requestCustomerDisconnect(
     const customer = await lockCustomer(tx, input.customerId);
     const ids = await openSessionIds(tx, customer.id);
     const result = await callHook(hook, { customerId: customer.id, adminUserId: input.adminUserId, reason: input.reason,
-      activeSessionIds: ids, trigger: "admin_disconnect" });
+      activeSessionIds: ids, trigger: "admin_disconnect" }, tx);
     await adminAudit(tx, {
       adminUserId: input.adminUserId, action: "admin.customer_disconnect_requested", entityType: "customers", entityId: customer.id,
       before: { account_status: customer.account_status, open_session_ids: ids },

@@ -12,9 +12,10 @@ This repository is in local development. It contains:
 - **the billing and trial entitlement engine in `src/engine/` (P2-DEV-05): deterministic integer accounting of time, decimal data and combined packages; connected time counted once per account across two devices; stacked packages, validity expiry, refunds and WAN / session interruptions; the full trial lifecycle. Library + tests + walkthrough only: it is not wired to RADIUS, Omada or a payment provider**
 - **the payment management service in `src/payments/` (P2-DEV-06): provider-independent, TEST MODE only (zero-network local test double by default, Paystack Test Mode adapter for `sk_test_` keys; any live key fails closed with `live_payments_closed`). Server-priced initialisation from the package row, HMAC-SHA512 webhook signature check, independent server-side verification of status / reference / currency / exact amount, exactly-once crediting through the P2-DEV-02 ledger, a read-only browser callback, and a logged no-op `authoriseAccess` hook for P2-DEV-08**
 - **the private administrator console at `/admin` and `/api/admin/*` (P2-DEV-07): scrypt-hashed admin accounts, an isolated signed `xt_admin_session` cookie (HttpOnly, SameSite=Strict), every admin route guarded and audited, an MFA hook (method still an open decision), and overview / customers / packages / payments / bandwidth / reports / audit tabs computed only from recorded rows. Customer disconnect is a logged stub; bandwidth settings are persisted config only (no Omada / RADIUS push); revenue is test / fixture payments only**
+- **the FreeRADIUS lab and RADIUS session worker in `src/radius/` + `infra/freeradius/` (P2-DEV-08), LOOPBACK ONLY: a real RFC 2865 / 2866 / 5176 packet codec, an authorizer that decides Access-Accept / Reject strictly from recorded DB entitlements (Session-Timeout, Acct-Interim-Interval, decimal D8 octet caps with gigawords), an accounting worker that feeds the P2-DEV-05 engine and sends RFC 5176 Disconnect-Requests when an allowance runs out, lab implementations of the P2-DEV-06 `authoriseAccess` (CoA) and P2-DEV-07 `disconnectCustomer` hooks, an internal `rlm_rest` bridge (`/api/internal/radius/*`, token-guarded), and FreeRADIUS 3.2 lab config. Off by default (`RADIUS_MODE` unset = zero network); no live NAS, Omada Controller or guest SSID is touched**
 - a local Next.js + TypeScript app with a Node.js health API (`/` is still a labelled placeholder)
 
-> **Private local development only.** Nothing here is deployed or published. **No SMS is ever sent:** the only OTP provider is a local development stub that shows its code on screen. The app takes no real payments (the P2-DEV-06 payment layer is test mode only and every seeded package is refused as `package_not_sellable`) and controls no network access (registering a device does not switch on internet or start the trial clock). Portal text marked **[Draft placeholder copy]** waits for Bola's sign-off. Package data is labelled **ILLUSTRATIVE FIXTURES ONLY**: these are not approved tariffs, carry no prices and cannot be bought (checkout is disabled; `POST /api/packages/checkout` always answers 403 `live_payments_closed`). Nothing has been installed on the Dell OptiPlex 3050.
+> **Private local development only.** Nothing here is deployed or published. **No SMS is ever sent:** the only OTP provider is a local development stub that shows its code on screen. The app takes no real payments (the P2-DEV-06 payment layer is test mode only and every seeded package is refused as `package_not_sellable`) and controls no network access (registering a device does not switch on internet or start the trial clock; the P2-DEV-08 RADIUS lab is loopback-only and off by default). Portal text marked **[Draft placeholder copy]** waits for Bola's sign-off. Package data is labelled **ILLUSTRATIVE FIXTURES ONLY**: these are not approved tariffs, carry no prices and cannot be bought (checkout is disabled; `POST /api/packages/checkout` always answers 403 `live_payments_closed`). Nothing has been installed on the Dell OptiPlex 3050.
 
 ## Contents
 
@@ -31,6 +32,8 @@ This repository is in local development. It contains:
 | `src/admin/`, `src/app/admin/`, `src/app/api/admin/` | **P2-DEV-07 private admin console**: auth (`password.ts`, `session.ts`, `auth.ts`, `mfa-hook.ts`), figures and reports (`figures.ts`), customer / package / payment / bandwidth controls, the disconnect stub (`disconnect-hook.ts`), local console fixtures (`dev-seed.ts`) |
 | `docs/VERIFICATION-P2-DEV-07.md` | **Admin console reference + P2-DEV-07 verification**: auth design, network-isolation requirement, env vars, API, decisions for Quadri, screenshot steps |
 | `scripts/walkthrough-p2-dev-05.ts` | `npm run walkthrough:p2dev05`: trial -> payments -> two devices -> WAN outage -> combined limit -> later trial -> stacking (D4) -> kept trial (D6) -> expiry / refund (D7) -> SWE review fixes |
+| `src/radius/`, `infra/freeradius/`, `src/app/api/internal/radius/` | **P2-DEV-08 RADIUS lab** (server only, loopback only): `packet.ts` (RFC 2865/2866/5176/3579 codec + VSAs), `config.ts` (`RADIUS_MODE`, loopback guard), `authorizer.ts`, `limits.ts`, `accounting.ts` (session worker), `coa.ts` (Disconnect / CoA client + mock NAS), `dynauth.ts` (recorded trail), `hooks.ts` (lab hooks + factories), `lab-server.ts`, `bridge.ts` (rlm_rest), FreeRADIUS `clients.conf.example`, `mods-available/rest.example`, `sites-available/xcel-lab`, `radiusd.lab.conf` |
+| `docs/VERIFICATION-P2-DEV-08.md`, `docs/OMADA-RADIUS-INTEGRATION.md` | **RADIUS lab verification** (row -> test map, command output, real FreeRADIUS proof) and the **intended Omada external-portal integration** with the limitations that still need real firmware (P2-DEV-14) |
 | `src/payments/` | **P2-DEV-06 payment layer** (server only): `config.ts` (env, live-key refusal), `provider.ts` (interface), `local-test-double.ts`, `paystack-test.ts`, `signature.ts` (HMAC-SHA512), `access-hook.ts` (no-op `authoriseAccess` for P2-DEV-08), `service.ts` (`PaymentService`), `handlers.ts` + `context.ts` (HTTP) |
 | `src/app/api/payments/` | `POST initialize`, `POST webhook`, `GET callback` (read-only), `GET [reference]` (owner status) |
 | `docs/VERIFICATION-P2-DEV-06.md` | **Payment reference + P2-DEV-06 verification**: env vars, architecture, safety invariants, access hook, test traceability, command output, decisions for Quadri |
@@ -84,7 +87,7 @@ Health endpoint:
 
 ```bash
 curl -s http://localhost:3000/api/health
-# {"status":"ok","service":"Xcel Tech Neighbourhood Internet", ..., "job":"P2-DEV-07", "dataModel":{"version":"1.1","moduleGroups":10,"tableCount":20,...}}
+# {"status":"ok","service":"Xcel Tech Neighbourhood Internet", ..., "job":"P2-DEV-08", "dataModel":{"version":"1.1","moduleGroups":10,"tableCount":20,...}}
 ```
 
 ## Customer portal (P2-DEV-03)
@@ -165,6 +168,17 @@ npm run dev            # then open http://localhost:3000/admin
 npm run walkthrough:p2dev07
 ```
 
+## FreeRADIUS lab and session worker (P2-DEV-08)
+
+Loopback only, off by default. With `RADIUS_MODE` unset nothing opens a socket: the P2-DEV-06 / P2-DEV-07 hooks stay logged no-ops and `/api/internal/radius/*` answers 503. `RADIUS_MODE=lab_udp` enables the lab hooks (RFC 5176 Disconnect-Request / CoA-Request to a **loopback** NAS only; any non-loopback target is refused).
+
+```bash
+npm run walkthrough:p2dev08     # loopback UDP: authorise -> Start/Interim/Stop -> exhaustion Disconnect -> refusal -> payment CoA -> admin disconnect -> clock skew
+npm run lab:freeradius:p2dev08  # optional: real FreeRADIUS 3.2 (-X, unprivileged, temp raddb) + radclient against the rlm_rest bridge; SKIPs if not installed
+```
+
+Design, env vars and verification: `docs/VERIFICATION-P2-DEV-08.md`. Omada plan and unproven firmware behaviour: `docs/OMADA-RADIUS-INTEGRATION.md`.
+
 ## Database
 
 Full reference: **[`docs/SCHEMA-P2-DEV-02.md`](docs/SCHEMA-P2-DEV-02.md)**. It lists every column of all 20 tables, the constraints and triggers, the trial-state contract, and the D1–D8 defaults that Quadri can revise.
@@ -229,7 +243,8 @@ The suite covers: clean migrations (all 20 tables); fixture labelling; duplicate
 | Payments (Paystack test mode only; live keys refused) | `PAYMENT_PROVIDER` (blank / `local_test_double` / `paystack_test`), `PAYSTACK_SECRET_KEY` (`sk_test_` only), `PAYSTACK_PUBLIC_KEY` (`pk_test_` only), `PAYSTACK_WEBHOOK_SECRET` (blank = secret key), `PAYMENT_CALLBACK_BASE_URL`, `PAYSTACK_API_BASE_URL` (https only) — see `docs/VERIFICATION-P2-DEV-06.md` |
 | OTP (provider TBD) | `OTP_PROVIDER` (blank = `dev_stub`, the only implementation), `OTP_DEV_STUB_EXPOSE_CODE` (local production-mode runs only), `OTP_PROVIDER_API_KEY`, `OTP_SENDER_ID` (unused until a provider is approved) |
 | Domain | `PUBLIC_PORTAL_URL`, `ADMIN_PORTAL_URL` |
-| RADIUS / Controller | `RADIUS_SHARED_SECRET`, `RADIUS_DYNAUTH_PORT`, `OMADA_CONTROLLER_URL`, `OMADA_CONTROLLER_CLIENT_ID`, `OMADA_CONTROLLER_CLIENT_SECRET` |
+| RADIUS lab (P2-DEV-08, loopback only) | `RADIUS_MODE` (blank = `disabled_stub`; `lab_udp`), `RADIUS_SHARED_SECRET`, `RADIUS_COA_SECRET`, `RADIUS_COA_HOST`, `RADIUS_COA_PORT` (alias `RADIUS_DYNAUTH_PORT`), `RADIUS_ACCT_INTERIM_INTERVAL_SECONDS`, `RADIUS_BRIDGE_TOKEN`, `RADIUS_BIND_HOST`, `RADIUS_AUTH_PORT`, `RADIUS_ACCT_PORT`, `RADIUS_BRIDGE_URL` — see `docs/VERIFICATION-P2-DEV-08.md` |
+| Omada Controller (unused until P2-DEV-14) | `OMADA_CONTROLLER_URL`, `OMADA_CONTROLLER_CLIENT_ID`, `OMADA_CONTROLLER_CLIENT_SECRET` |
 | Jobs | `REDIS_URL` |
 | Sessions | `ADMIN_SESSION_SECRET`, `CUSTOMER_SESSION_SECRET` (required under production, must differ; random per process in dev), `PORTAL_INSECURE_COOKIES` (plain-http LAN testing only) |
 | Admin console (P2-DEV-07) | `ADMIN_BOOTSTRAP_EMAIL`, `ADMIN_BOOTSTRAP_PASSWORD`, `ADMIN_BOOTSTRAP_DISPLAY_NAME` (first owner account, created once), `ADMIN_LOCAL_DEV_SEED` (1 = console fixtures under NODE_ENV=production, local only), `ADMIN_INSECURE_COOKIES` (plain-http LAN testing only) |
