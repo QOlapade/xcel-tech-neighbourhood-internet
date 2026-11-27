@@ -1,6 +1,6 @@
 # P2-DEV-05: billing and trial entitlement engine (reference and verification)
 
-Xcel Tech Neighbourhood Internet, operated by Excel Palace Global Concept. Branch `feat/p2-dev-05-entitlement-engine` off `main` (`4b0bc7a`). The first commit was `1b6655b`. Section 7 records the follow-up commit that answers the SWE/Engineering review. **Not merged:** SWE/Engineering must approve the code before it is merged.
+Xcel Tech Neighbourhood Internet, operated by Excel Palace Global Concept. Branch `feat/p2-dev-05-entitlement-engine` off `main` (`4b0bc7a`). The first commit was `1b6655b`. Section 7 records the follow-up commit `4412f04` that answers the SWE/Engineering review, and section 8 the fix from the re-review of `4412f04`. **Not merged:** SWE/Engineering must approve the code before it is merged.
 
 > Local development only. There is no deployment and no public URL. No payment provider is called and no keys are used: payments go through the existing local stub verifier. There is no SMS, no RADIUS/Omada change and no Dell or network change. Packages used by the tests and the walkthrough are **FICTIONAL TEST DATA** that exist only in throwaway in-memory databases. This job made **no schema change**: the 20 tables and migrations `0001`–`0010` are untouched, and `db:validate` passes.
 
@@ -9,7 +9,7 @@ Xcel Tech Neighbourhood Internet, operated by Excel Palace Global Concept. Branc
 | Path | Purpose |
 |---|---|
 | `src/engine/units.ts` | D8 decimal units (`1 KB = 1,000`, `1 MB = 1,000,000`, `1 GB = 1,000,000,000` bytes), seconds helpers, and `assertCount`, which accepts only non-negative safe integers. Timestamps are reduced to whole epoch seconds. |
-| `src/engine/options.ts` | Engine options: the server clock `now` (wall clock by default), `maxClockSkewSeconds` (300 by default) and `maxOpenInterruptionSeconds` (3,600 by default). Every entry point takes per-call options. `configureEngine` changes the defaults (tests and the walkthrough use it for their synthetic timeline). |
+| `src/engine/options.ts` | Engine options: the server clock `now` (wall clock by default), `maxClockSkewSeconds` (300 by default), `maxStartLagSeconds` (defaults to `maxClockSkewSeconds`, so 300) and `maxOpenInterruptionSeconds` (3,600 by default). Every entry point takes per-call options. `configureEngine` changes the defaults (tests and the walkthrough use it for their synthetic timeline). |
 | `src/engine/intervals.ts` | Pure interval arithmetic on half-open `[start, end)` intervals: `normalize`, `subtract`, `totalLength`, `newlyCoveredSeconds`. |
 | `src/engine/allocation.ts` | Pure grant ordering (`orderGrants`) and the allocation of one usage amount across grants with carry-over (`allocateUsage`). |
 | `src/engine/lifecycle.ts` | Pure seven-phase lifecycle state machine: `deriveLifecyclePhase`, `LIFECYCLE_EDGES`, `assertLifecycleTransition`, `PHASE_TO_TRIAL_STATUS`, `phaseAllowsTraffic`, `connectOutcome`. |
@@ -18,7 +18,7 @@ Xcel Tech Neighbourhood Internet, operated by Excel Palace Global Concept. Branc
 | `src/db/entitlements.ts` | Refactor with no behaviour change: exports the in-transaction forms `connectDeviceTx` and `expireEntitlementTx`, plus `maybeIssueLaterTrial`. `connectDevice`, `expireEntitlement` and `recordUsage` behave exactly as before (all 74 earlier tests pass). |
 | `src/db/common.ts` | Two new `ContractError` codes: `session_not_found` and `account_not_active`. |
 | `tests/entitlement-engine-p2-dev-05.test.ts` | 49 tests: 14 acceptance rows (A01–A14), engine scope, the pure functions, and 9 SWE review regressions (`E-SWE1`–`E-SWE5`). |
-| `scripts/walkthrough-p2-dev-05.ts` | `npm run walkthrough:p2dev05`: 9 scenarios and 39 checks on a fresh database, ending with `ALL CHECKS PASSED`. Scenario 9 covers the SWE review fixes. |
+| `scripts/walkthrough-p2-dev-05.ts` | `npm run walkthrough:p2dev05`: 9 scenarios and 41 checks on a fresh database, ending with `ALL CHECKS PASSED`. Scenario 9 covers the SWE review fixes (including the past-dated Acct-Start). |
 | `README.md`, `package.json`, `src/lib/project.ts`, `docs/SCHEMA-P2-DEV-02.md` | Engine overview, the new script, version `0.5.0`, health `job: P2-DEV-05`, and a pointer from the old "out of scope" note to this engine. |
 
 ## 2. Rules the engine enforces
@@ -61,7 +61,7 @@ Every engine mutation ends with `syncTrialStatus`, which keeps the P2-DEV-02 `TR
 - **Time is counted once per account.** The engine charges only `newlyCoveredSeconds(interval, covered)`. `covered` is every `usage_records` interval of the same account that overlaps this one (from either device, in any arrival order) plus every recorded service-interrupting WAN window. Two simultaneous devices therefore never double-count, and non-overlapping sessions add up exactly.
 - **Data is aggregated.** The charge is the octet delta since the session's last accepted counters (a counter that goes backwards gives 0). Both devices draw on the same grant balance.
 - **Idempotency and concurrency.** Each tick runs in one transaction that locks the customer row and then the session row. A tick with the same end time is `duplicate`, an older Interim is `stale`, and any tick for a closed session is `session_closed`; none of these writes anything. A **Stop that is older than the last interim** gives `stale_stop_closed`: the session closes at its last accounted point and no time is charged.
-- **Router clock guard.** A tick or Acct-Start timestamped later than server now + `maxClockSkewSeconds` (300 s by default) gives `rejected_future_timestamp` (or `future_timestamp` for a start). It charges nothing, the session's watermark does not move, and an `audit_logs` row is written (`actor_type='radius'`, `action='accounting.future_timestamp_rejected'`, with the reported time, the server time and the tolerance). Correctly timed packets that follow still account normally. A future-dated Stop also closes the session at its watermark, so the session cannot stay open indefinitely. `usage_records UNIQUE (radius_session_id, source, period_end)` and `entitlement_ledger.idempotency_key UNIQUE` (`usage:<record>:<grant>:time|data`) are the database backstops. The tests fire concurrent duplicate ticks, concurrent ticks from both devices and concurrent duplicate webhooks.
+- **Router clock guard.** A tick or Acct-Start timestamped later than server now + `maxClockSkewSeconds` (300 s by default) gives `rejected_future_timestamp` (or `future_timestamp` for a start). It charges nothing, the session's watermark does not move, and an `audit_logs` row is written (`actor_type='radius'`, `action='accounting.future_timestamp_rejected'`, with the reported time, the server time and the tolerance). Correctly timed packets that follow still account normally. A future-dated Stop also closes the session at its watermark, so the session cannot stay open indefinitely. **Past-dated Acct-Start:** a Start timestamped earlier than server now − `maxStartLagSeconds` gives `past_start_timestamp`, writes an `audit_logs` row (`action='accounting.past_start_timestamp_rejected'`) and creates nothing (no session, no trial cycle, no device event), so a session can never begin in the past and have the gap charged by its first interim. `startDeviceSession` is the only code that creates a `radius_sessions` row. `usage_records UNIQUE (radius_session_id, source, period_end)` and `entitlement_ledger.idempotency_key UNIQUE` (`usage:<record>:<grant>:time|data`) are the database backstops. The tests fire concurrent duplicate ticks, concurrent ticks from both devices and concurrent duplicate webhooks.
 - **Audit trail.** Each tick writes one `usage_records` row with the account seconds and per-direction octet deltas, plus append-only `entitlement_ledger` debit rows linked by `usage_record_id`. Trial debits also write `trial_history`.
 
 ### 2.5 WAN and session interruptions
@@ -73,7 +73,7 @@ Every engine mutation ends with `syncTrialStatus`, which keeps the P2-DEV-02 `TR
 
 1. **Outage windows** use the existing `network_events` table (`wan_failover` with `details.service_interrupted = true`, closed by `wan_restored` with the same `details.interruption_id`). There is no new table. If a dedicated table is preferred, that needs a migration.
 2. **Carry-over rule (pro-rata, changed after review).** Usage within a tick counts as uniform. A grant that runs out mid-tick does so at the first fraction `f` at which one of its limits is reached (compared exactly with BigInt cross-multiplication). It is charged its remaining allowance in that dimension and `floor(usage × f)` in the other: that share is debited if the grant limits that dimension and absorbed free if it does not. Both residuals carry to the next grant. The total debit is never more than the actual usage (tested on 10,000 seeded cases).
-3. **Policy values to confirm.** `maxClockSkewSeconds = 300`, `maxOpenInterruptionSeconds = 3,600`, and the choice to **reject** (not clamp) a future-dated interim. These were picked by engineering and can be changed in `src/engine/options.ts` or per call.
+3. **Policy values to confirm.** `maxClockSkewSeconds = 300`, `maxStartLagSeconds = 300` (follows `maxClockSkewSeconds` unless set), `maxOpenInterruptionSeconds = 3,600`, and the choice to **reject** (not clamp) a future-dated interim. These were picked by engineering and can be changed in `src/engine/options.ts` or per call.
 4. **Abrupt interruptions favour the customer.** Data used between the last interim update and the interruption is not charged.
 5. **Usage beyond every grant** is recorded in `usage_records` but not debited. The tick then returns `disconnectRequired: true`, and enforcement (Disconnect/CoA) belongs to P2-DEV-08. Until then, a session that the NAS keeps open after the account runs out could later be charged to a package bought afterwards. P2-DEV-08 must disconnect on `disconnectRequired`.
 6. `startDeviceSession` creates the device's `radius_users` row as local bookkeeping (`status='disabled'`, `auth_method='undecided'`). It provisions nothing in FreeRADIUS.
@@ -126,14 +126,14 @@ Source: `/workspace/pm/app-build-2/chatgpt-spec.md`, Message 10, section 8 "Test
 
 ## 5. Verification commands
 
-Run on the box on 2026-11-27 (WAT, UTC+1), branch `feat/p2-dev-05-entitlement-engine`, Node 22. The full log is outside the repo at `/workspace/verif-p2dev05/verification-log.txt`.
+Re-run on the box on 2026-11-27 (WAT, UTC+1) after the section 8 fix, branch `feat/p2-dev-05-entitlement-engine`, Node 22. The full log is outside the repo at `/workspace/verif-p2dev05/verification-log.txt`.
 
 | Command | Result |
 |---|---|
 | `npm run typecheck` | exit 0 |
-| `npm test` | exit 0: **123 tests, 123 pass, 0 fail** (74 existing + 49 P2-DEV-05) |
+| `npm test` | exit 0: **126 tests, 126 pass, 0 fail** (74 existing + 52 P2-DEV-05) |
 | `npm run db:validate` | exit 0: 20/20 tables, every raw-SQL invariant rejected as expected, `SQL validation passed` (no new migration) |
-| `npm run walkthrough:p2dev05` | exit 0: 9 scenarios, `ALL CHECKS PASSED (39 checks)` |
+| `npm run walkthrough:p2dev05` | exit 0: 9 scenarios, `ALL CHECKS PASSED (41 checks)` |
 | `npm run build` | exit 0 |
 | `npm run smoke` | exit 0: 14 routes returned HTTP 200, the rendered labels were present, the P2-DEV-03 and P2-DEV-04 HTTP walkthroughs both ended with `ALL CHECKS PASSED`, and the server was stopped |
 
@@ -148,7 +148,9 @@ $ npm run walkthrough:p2dev05   (excerpt)
   PASS  900 s spill: 1-day grant first, rest to 7-day grant = [["1-day",600],["7-day",300]]
   PASS  no trial while another paid grant remains = [false,"paid_active"]
   PASS  last paid grant exhausted -> trial earned = [true,"post_paid_trial_eligible"]
-ALL CHECKS PASSED (39 checks)
+  PASS  Acct-Start 30 days in the past: refused, no session created = [false,"past_start_timestamp",0]
+  PASS  next normal Acct-Start + interim charges only real time (status, seconds, trial left) = ["applied",300,3300]
+ALL CHECKS PASSED (41 checks)
 ```
 
 ## 6. Not done here (guardrails)
@@ -177,6 +179,8 @@ The repro's ticks use synthetic timestamps up to about 3 h ahead of the wall clo
 - `/workspace/verif-p2dev05/repro-clock-4h.ts`: server clock = wall clock + 4 h. Covers R1, R2, R4, R5, R6 and R7; R4's 1-day-ahead tick is still beyond the tolerance.
 - `/workspace/verif-p2dev05/repro-clock-31d.ts`: server clock = wall clock + 31 days. Used for R3, whose tick is 30 days ahead.
 
+After the section 8 fix both preloads also widen `maxStartLagSeconds` (1 day and 32 days), because the repro starts its sessions at its own `t(0)`, which is behind the shifted server clock. Re-run after the fix: identical output to the one below, exit 0 for both.
+
 ```text
 [preload] engine server clock = wall clock + 4 h
 R1 split=false: phase=trial_exhausted cycles=[{"cycle_number":1,"status":"exhausted"}]
@@ -200,3 +204,35 @@ How to read it:
 
 Before the fixes the repro printed: R1 `post_paid_trial_eligible` (cycle 2) vs `trial_exhausted`; R2 `stale`/`active`; R3 `accountSeconds=100 trialLeft=3500`; R4 `charged=86400`, then `stale`; R5 `bytes 0` with nothing carried; R7 `debits=[7202]`.
 
+## 8. SWE/Engineering re-review of `4412f04`: past-dated Acct-Start
+
+The repro is `/workspace/review-p2dev05/repro2.ts`. It was not modified (sha256 `180bdfa230820945c467c492e150527c1c80cb3b71e804764c6522616bbfb526`). All earlier fixes and R3/R5 passed the re-review.
+
+| Finding | Fix | Regression test(s) |
+|---|---|---|
+| R4c (blocking): `startDeviceSession` checked the upper bound only. A Start dated in the past (router RTC reset after a power cut, or a long-delayed Start) was stored as `started_at`, and the next normal interim charged the whole gap: a Start dated 30 days ago charged 2,592,300 s in one tick and exhausted the trial. | Lower bound in `startDeviceSession`: an Acct-Start with `at < server now − maxStartLagSeconds` is refused with `past_start_timestamp`. `maxStartLagSeconds` is set in `src/engine/options.ts` next to `maxClockSkewSeconds` and defaults to it (300 s); it can be set per call or with `configureEngine`. The refusal writes one `audit_logs` row (`actor_type='radius'`, `action='accounting.past_start_timestamp_rejected'`, entity = the device, with the reported time, server time, tolerance, acct_unique_id and customer). The check runs before anything is written, so no session, trial cycle or device event is created and the balance is untouched; a later correctly timed Start (even with the same Acct-Session-Id) creates a fresh session. A replay of an already-accepted Start still returns the existing session (`duplicate`), unchanged. Other paths checked: `startDeviceSession` is the only place a `radius_sessions` row is inserted; `recordAccountingTick` and `recordSessionInterruption` never create sessions and only advance from the stored watermark of an accepted session, so they cannot bypass the bound. | `E-SWE6 a past-dated Acct-Start (30 days ago) is rejected and audited, creates no session, and leaves the balance untouched` (paid customer: audit row contents, zero deduction, then a normal Start + interim charges exactly 300 s to the paid grant); `E-SWE6 a past-dated Acct-Start on a brand-new account starts no trial; the lag bound is inclusive and configurable`; `E-SWE6 maxStartLagSeconds defaults to maxClockSkewSeconds (300 s)`; walkthrough scenario 9 (2 new checks) |
+
+The test file and the walkthrough run on a synthetic timeline (server clock pinned 30 days ahead, Starts at BASE..BASE+few days), so they set `maxStartLagSeconds: 31 * DAY` in their `configureEngine` call. The new guard tests pass the production 300 s tolerance per call.
+
+### repro2 output after the fix
+
+Run unmodified: R1–R4b print as before, then R4c's `connect` helper throws `Error: past_start_timestamp` (exit 1). That is the fix working: the repro's own helper throws whenever a Start is refused, so the script stops there and R5–R8 do not run.
+
+```text
+R4b ahead+600s: interims=rejected_future_timestamp,rejected_future_timestamp,rejected_future_timestamp stop=rejected_future_timestamp/closed=true; trialLeft=3600 (used ~2400 s, 4 GB)
+file:///workspace/review-p2dev05/repro2.ts:20
+  if (!r.ok) throw new Error(r.reason); return r.session;
+Error: past_start_timestamp
+```
+
+To show the remaining sections, a derived copy outside the repo (`/workspace/verif-p2dev05/repro2-r4c-caught.ts`) changes only R4c: it records the refused Start instead of throwing, then sends a normal Start at `t(0)` and an interim at `t(300)`. Exit 0:
+
+```text
+R4c Start 30 days in the past: ok=false past_start_timestamp sessions=0 audit rows=1; then normal Start at 0 + interim at 300: applied charged=300 phase=trial_active
+R5 fuzz: 200000 cases, 0 failures
+R7 rem=100000: applied charged=7205 debits=[5] unbilled=7200 grant=expired/validity_expired/5 cycles=["1:exhausted"] laterTrial=false
+R7 rem=100: applied charged=7205 debits=[5] unbilled=7200 grant=expired/validity_expired/5 cycles=["1:exhausted"] laterTrial=false
+R8 expireEntitlement: payment_required
+```
+
+Before the fix: `R4c Start 30 days in the past: applied charged=2592300 phase=trial_exhausted`. (R7's 4 or 5 s before the boundary depends on where the wall-clock millisecond falls when `valid_until` is rounded up; it varies between runs and is unrelated to this fix.)

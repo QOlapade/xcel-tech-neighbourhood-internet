@@ -23,8 +23,10 @@ const BASE = Math.floor(Date.now() / 1000);
 const t = (s: number) => new Date((BASE + s) * 1000);
 const DAY = 86_400;
 // The walkthrough runs on a synthetic timeline up to a few days ahead of BASE, so the engine's
-// server clock is pinned 30 days ahead (real calls use the wall clock; see src/engine/options.ts).
-configureEngine({ now: () => t(30 * DAY) });
+// server clock is pinned 30 days ahead and the Acct-Start lag tolerance widened to 31 days so
+// those synthetic Starts are accepted (real calls use the wall clock and 300 s tolerances; see
+// src/engine/options.ts).
+configureEngine({ now: () => t(30 * DAY), maxStartLagSeconds: 31 * DAY });
 let checks = 0;
 
 function check(label: string, actual: unknown, expected: unknown): void {
@@ -197,7 +199,7 @@ async function main() {
   const cb = await getAccountBalance(db, c.id);
   check("after refund: phase, trial cycles", [cb.phase, (await db.query<{ n: number }>("SELECT count(*) AS n FROM trial_cycles WHERE customer_id = $1", [c.id]))[0].n], ["trial_exhausted", 1]);
 
-  section("9. SWE review fixes: tick-size independence (D6), router clock guard, stale Stop, validity split");
+  section("9. SWE review fixes: tick-size independence (D6), router clock guard, stale Stop, validity split, past-dated Start");
   const runD6 = async (split: boolean) => {
     const x = await account(db, 1);
     const xs = live(await session(db, x, 0, 0));
@@ -229,6 +231,17 @@ async function main() {
   const split = got(await vs.tick(vu + 300));
   check("tick spans valid_until: charged to the grant / unbilled after expiry", [split.debits.map((d) => d.seconds), split.unbilledSeconds], [[300], 300]);
   check("grant ended by validity, no trial earned (D7)", [split.expiredGrantIds.length, split.laterTrialIssued, split.phase], [1, false, "trial_exhausted"]);
+  // Router RTC reset: an Acct-Start dated 30 days before server now (production 300 s lag tolerance).
+  const r4 = await account(db, 1);
+  const rtc = { now: () => t(DAY), maxStartLagSeconds: 300 };
+  const past = await startDeviceSession(db, { customerId: r4.id, deviceId: r4.devices[0], acctSessionId: "RTC", at: t(DAY - 30 * DAY) }, rtc);
+  const r4Sessions = (await db.query<{ n: number }>("SELECT count(*) AS n FROM radius_sessions WHERE customer_id = $1", [r4.id]))[0].n;
+  check("Acct-Start 30 days in the past: refused, no session created", [past.ok, past.ok ? null : past.reason, r4Sessions], [false, "past_start_timestamp", 0]);
+  const fresh = await startDeviceSession(db, { customerId: r4.id, deviceId: r4.devices[0], acctSessionId: "RTC", at: t(DAY) }, rtc);
+  if (!fresh.ok) throw new Error(fresh.reason);
+  const freshTick = await recordAccountingTick(db, { acctUniqueId: fresh.session.acct_unique_id, kind: "interim", at: t(DAY + 300), inputOctets: 0, outputOctets: 0 }, { ...rtc, now: () => t(DAY + 300) });
+  check("next normal Acct-Start + interim charges only real time (status, seconds, trial left)",
+    [freshTick.status, freshTick.status === "applied" ? freshTick.accountSeconds : null, (await getAccountBalance(db, r4.id, t(DAY + 300))).trialSecondsRemaining], ["applied", 300, 3300]);
 
   await db.close();
   console.log(`\nALL CHECKS PASSED (${checks} checks)`);

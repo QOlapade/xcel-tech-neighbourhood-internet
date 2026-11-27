@@ -137,7 +137,7 @@ export type StartSessionResult =
   | { ok: true; duplicate: boolean; session: RadiusSession; phase: LifecyclePhase; trialStatus: TrialStatus; startedTrialCycle: number | null }
   | {
       ok: false;
-      reason: "payment_required" | "account_not_active" | "future_timestamp";
+      reason: "payment_required" | "account_not_active" | "future_timestamp" | "past_start_timestamp";
       phase: LifecyclePhase;
       trialStatus: TrialStatus;
     };
@@ -155,10 +155,28 @@ async function rejectFutureTimestamp(
   return true;
 }
 
+/** True (and an audit_logs row is written) when an Acct-Start is older than server now - maxStartLagSeconds. */
+async function rejectPastStart(
+  tx: Queryable, o: ResolvedEngineOptions, at: Date, deviceId: string, details: Json,
+): Promise<boolean> {
+  const serverNow = o.now();
+  if (toEpochSeconds(at) >= toEpochSeconds(serverNow) - o.maxStartLagSeconds) return false;
+  await writeAudit(tx, {
+    actor_type: "radius", action: "accounting.past_start_timestamp_rejected", entity_type: "registered_devices", entity_id: deviceId,
+    after_state: { ...details, reported_at: at.toISOString(), server_now: serverNow.toISOString(), max_start_lag_seconds: o.maxStartLagSeconds },
+  });
+  return true;
+}
+
 /**
  * A registered device authenticated and its accounting session starts at `at`.
- * Idempotent on acctUniqueId (a repeated Acct-Start returns the existing session). A start
- * time beyond server now + maxClockSkewSeconds is refused (`future_timestamp`) and audited.
+ * Idempotent on acctUniqueId (a repeated Acct-Start returns the existing session). The start
+ * time must lie within [server now - maxStartLagSeconds, server now + maxClockSkewSeconds]:
+ * otherwise it is refused (`past_start_timestamp` / `future_timestamp`), audited, and NO
+ * session is created and nothing else is written (no trial started, no device event), so the
+ * balance is untouched and a later, correctly timed Acct-Start succeeds normally.
+ * This is the only place a radius_sessions row is created; recordAccountingTick and
+ * recordSessionInterruption only act on sessions that already passed this check.
  */
 export function startDeviceSession(
   db: Db,
@@ -179,6 +197,10 @@ export function startDeviceSession(
     if (await rejectFutureTimestamp(tx, o, input.at, { type: "registered_devices", id: input.deviceId },
       { packet: "start", acct_unique_id: acctUniqueId, customer_id: customer.id })) {
       return { ok: false, reason: "future_timestamp", phase: before, trialStatus: customer.trial_status };
+    }
+    if (await rejectPastStart(tx, o, input.at, input.deviceId,
+      { packet: "start", acct_unique_id: acctUniqueId, customer_id: customer.id })) {
+      return { ok: false, reason: "past_start_timestamp", phase: before, trialStatus: customer.trial_status };
     }
     if (customer.account_status !== "active") {
       return { ok: false, reason: "account_not_active", phase: before, trialStatus: customer.trial_status };

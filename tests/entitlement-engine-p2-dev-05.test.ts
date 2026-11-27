@@ -12,7 +12,7 @@ import { registerDevice, removeDevice } from "../src/db/devices.ts";
 import { createPayment, ingestPaymentWebhook, recordPaymentReversal } from "../src/db/payments.ts";
 import type { Entitlement, Package, RadiusSession, TrialCycle } from "../src/db/types.ts";
 import {
-  allocateUsage, assertCount, configureEngine, ENGINE_DEFAULTS, BYTES_PER_GB, BYTES_PER_KB, BYTES_PER_MB, connectOutcome, deriveLifecyclePhase,
+  allocateUsage, assertCount, configureEngine, resolveEngineOptions, ENGINE_DEFAULTS, BYTES_PER_GB, BYTES_PER_KB, BYTES_PER_MB, connectOutcome, deriveLifecyclePhase,
   evaluateExpiries, getAccountBalance, gb, InvalidQuantity, isAllowedLifecycleTransition, LIFECYCLE_EDGES, LIFECYCLE_PHASES,
   mb, minutes, newlyCoveredSeconds, normalize, orderGrants, PHASE_TO_TRIAL_STATUS, recordAccountingTick,
   recordSessionInterruption, recordWanInterruption, recordWanRestored, startDeviceSession, subtract, totalLength,
@@ -28,9 +28,10 @@ const t = (s: number) => new Date((BASE + s) * 1000);
 const toBase = (d: Date) => Math.ceil(d.getTime() / 1000) - BASE;
 const DAY = 86_400;
 // The scenarios run on a synthetic timeline up to a few days ahead of BASE, so the engine's
-// server clock is pinned 30 days ahead for this file. The router-clock guard tests below pass
-// their own `now` per call.
-configureEngine({ now: () => t(30 * DAY) });
+// server clock is pinned 30 days ahead for this file, and the Acct-Start lag tolerance is widened
+// to 31 days so those synthetic Starts (dated BASE..BASE+few days) stay inside it. The router-clock
+// guard tests below pass their own `now` / tolerances per call (production defaults: 300 s each).
+configureEngine({ now: () => t(30 * DAY), maxStartLagSeconds: 31 * DAY });
 
 // ---- harness -----------------------------------------------------------------------------
 
@@ -857,5 +858,70 @@ describe("P2-DEV-05 SWE review regressions", () => {
     assert.deepEqual([r.unbilledSeconds, r.unbilledBytes], [0, 0]);
     const g = (id: string): GrantBalance => ({ id, source: "paid", timeRemaining: 10, dataRemaining: null, validUntil: 5, activatedAt: 5 });
     assert.deepEqual(orderGrants([g("b"), g("a")]).map((x) => x.id), orderGrants([g("a"), g("b")]).map((x) => x.id));
+  });
+  // ---- re-review of 4412f04 (repro /workspace/review-p2dev05/repro2.ts R4c) ----------------
+
+  it("E-SWE6 a past-dated Acct-Start (30 days ago) is rejected and audited, creates no session, and leaves the balance untouched", async () => {
+    const pkg = await createTestPackage(db, { type: "time", timeSeconds: 600, validitySeconds: 60 * DAY });
+    const a = await afterFirstTrial(db);
+    const id = await pay(db, a, pkg);
+    // Production tolerance (300 s) on a server clock at t(4000), after the first trial ended at t(3600).
+    const NOW = 4000;
+    const opts = { now: () => t(NOW), maxStartLagSeconds: 300 };
+    const balanceBefore = await bal(db, a, NOW);
+    const sessionsBefore = await count(db, "SELECT count(*) AS n FROM radius_sessions WHERE customer_id = $1", [a.customerId]);
+    const r = await startDeviceSession(db, { customerId: a.customerId, deviceId: a.devices[0], acctSessionId: "RTC-RESET", at: t(NOW - 30 * DAY) }, opts);
+    assert.equal(r.ok, false);
+    assert.equal(!r.ok && r.reason, "past_start_timestamp");
+    assert.equal(await count(db, "SELECT count(*) AS n FROM radius_sessions WHERE customer_id = $1", [a.customerId]), sessionsBefore, "no session created");
+    const audits = await db.query<{ actor_type: string; entity_type: string; after_state: Record<string, unknown> }>(
+      "SELECT actor_type, entity_type, after_state FROM audit_logs WHERE action = 'accounting.past_start_timestamp_rejected' AND entity_id = $1", [a.devices[0]]);
+    assert.equal(audits.length, 1);
+    assert.equal(audits[0].actor_type, "radius");
+    assert.equal(audits[0].entity_type, "registered_devices");
+    assert.equal(audits[0].after_state.packet, "start");
+    assert.equal(audits[0].after_state.customer_id, a.customerId);
+    assert.equal(audits[0].after_state.reported_at, t(NOW - 30 * DAY).toISOString());
+    assert.equal(audits[0].after_state.server_now, t(NOW).toISOString());
+    assert.equal(audits[0].after_state.max_start_lag_seconds, 300);
+    assert.deepEqual(await bal(db, a, NOW), balanceBefore, "balance untouched");
+    assert.equal((await ent(db, id)).time_used_seconds, 0, "zero deduction from the paid grant");
+    // The next, correctly timed Acct-Start (same Acct-Session-Id) succeeds and accounts normally.
+    const ok = await startDeviceSession(db, { customerId: a.customerId, deviceId: a.devices[0], acctSessionId: "RTC-RESET", at: t(NOW) }, opts);
+    assert.equal(ok.ok, true);
+    assert.equal(ok.ok && ok.duplicate, false, "a fresh session, not a replay of the rejected Start");
+    const s = new Sess(db, (ok as { session: RadiusSession }).session);
+    assert.deepEqual(s.s.started_at, t(NOW));
+    const tick = applied(await recordAccountingTick(db, { acctUniqueId: s.s.acct_unique_id, kind: "interim", at: t(NOW + 300), inputOctets: 0, outputOctets: 0 }, { ...opts, now: () => t(NOW + 300) }));
+    assert.equal(tick.accountSeconds, 300, "only the 300 s since the real Start");
+    assert.deepEqual(tick.debits.map((d) => [d.grantId, d.seconds]), [[id, 300]]);
+    assert.equal((await ent(db, id)).time_used_seconds, 300);
+    assert.equal(tick.phase, "paid_active");
+  });
+
+  it("E-SWE6 a past-dated Acct-Start on a brand-new account starts no trial; the lag bound is inclusive and configurable", async () => {
+    const a = await newAccount(db);
+    const opts = { now: () => t(1000), maxStartLagSeconds: 300 };
+    const start = (acctSessionId: string, at: number, o: Parameters<typeof startDeviceSession>[2] = opts) =>
+      startDeviceSession(db, { customerId: a.customerId, deviceId: a.devices[0], acctSessionId, at: t(at) }, o);
+    const before = await bal(db, a, 1000);
+    const r = await start("PAST", 699);
+    assert.equal(!r.ok && r.reason, "past_start_timestamp");
+    assert.deepEqual(await bal(db, a, 1000), before, "no trial cycle started, nothing written");
+    assert.equal((await cycles(db, a)).length, 0);
+    assert.equal((await start("PAST", 699, { ...opts, maxStartLagSeconds: 301 })).ok, true, "configurable tolerance");
+    assert.equal((await start("EDGE", 700)).ok, true, "exactly server now - maxStartLagSeconds is accepted");
+    assert.equal(await count(db, "SELECT count(*) AS n FROM audit_logs WHERE action = 'accounting.past_start_timestamp_rejected' AND entity_id = $1", [a.devices[0]]), 1);
+  });
+
+  it("E-SWE6 maxStartLagSeconds defaults to maxClockSkewSeconds (300 s)", () => {
+    const restore = configureEngine({ maxStartLagSeconds: undefined, maxClockSkewSeconds: undefined });
+    try {
+      assert.equal(resolveEngineOptions().maxStartLagSeconds, 300);
+      assert.equal(resolveEngineOptions().maxStartLagSeconds, ENGINE_DEFAULTS.maxClockSkewSeconds);
+      assert.equal(resolveEngineOptions({ maxClockSkewSeconds: 120 }).maxStartLagSeconds, 120);
+      assert.equal(resolveEngineOptions({ maxClockSkewSeconds: 120, maxStartLagSeconds: 900 }).maxStartLagSeconds, 900);
+      assert.throws(() => resolveEngineOptions({ maxStartLagSeconds: -1 }));
+    } finally { restore(); }
   });
 });
