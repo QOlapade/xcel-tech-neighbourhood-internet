@@ -2,6 +2,8 @@
 //
 //   npm run walkthrough:p2dev05
 //
+// Sections 1-8 cover the engine scope; section 9 covers the SWE review fixes.
+//
 // Runs against a FRESH in-memory PGlite database (all migrations + illustrative seed). The
 // packages it buys are FICTIONAL TEST DATA inserted only into that throwaway database, and
 // payments go through the local stub verifier: no payment provider, no keys, no SMS, no
@@ -13,13 +15,16 @@ import { migrate, seed } from "../src/db/migrate.ts";
 import { createPayment, ingestPaymentWebhook, recordPaymentReversal } from "../src/db/payments.ts";
 import type { Entitlement, Package, PackageType, RadiusSession } from "../src/db/types.ts";
 import {
-  evaluateExpiries, gb, getAccountBalance, mb, recordAccountingTick, recordSessionInterruption, recordWanInterruption,
+  configureEngine, evaluateExpiries, gb, getAccountBalance, mb, recordAccountingTick, recordSessionInterruption, recordWanInterruption,
   recordWanRestored, startDeviceSession, type TickResult,
 } from "../src/engine/index.ts";
 
 const BASE = Math.floor(Date.now() / 1000);
 const t = (s: number) => new Date((BASE + s) * 1000);
 const DAY = 86_400;
+// The walkthrough runs on a synthetic timeline up to a few days ahead of BASE, so the engine's
+// server clock is pinned 30 days ahead (real calls use the wall clock; see src/engine/options.ts).
+configureEngine({ now: () => t(30 * DAY) });
 let checks = 0;
 
 function check(label: string, actual: unknown, expected: unknown): void {
@@ -191,6 +196,39 @@ async function main() {
   await recordPaymentReversal(db, { chargeId: refundable.paymentId!, reference: `WALK05-REFUND-${c.id.slice(0, 8)}`, reason: "walkthrough refund" });
   const cb = await getAccountBalance(db, c.id);
   check("after refund: phase, trial cycles", [cb.phase, (await db.query<{ n: number }>("SELECT count(*) AS n FROM trial_cycles WHERE customer_id = $1", [c.id]))[0].n], ["trial_exhausted", 1]);
+
+  section("9. SWE review fixes: tick-size independence (D6), router clock guard, stale Stop, validity split");
+  const runD6 = async (split: boolean) => {
+    const x = await account(db, 1);
+    const xs = live(await session(db, x, 0, 0));
+    await xs.tick(3000);
+    await pay(db, x, await pkg(db, "time", 600, null, 7 * DAY));
+    if (split) { await xs.tick(3600); await xs.tick(4300); } else { await xs.tick(4300); }
+    const xb = await getAccountBalance(db, x.id);
+    const xc = (await db.query<{ n: number }>("SELECT count(*) AS n FROM trial_cycles WHERE customer_id = $1", [x.id]))[0].n;
+    return [xb.phase, xc];
+  };
+  check("pay 600 s with 600 s trial left, use 1,300 s in one tick", await runD6(false), ["trial_exhausted", 1]);
+  check("same usage in two ticks (600 s + 700 s)", await runD6(true), ["trial_exhausted", 1]);
+  const g = await account(db, 1);
+  const gs = live(await session(db, g, 0, 0));
+  const clock = { now: () => t(100) };
+  const fut = await recordAccountingTick(db, { acctUniqueId: gs.sess.acct_unique_id, kind: "interim", at: t(DAY), inputOctets: 0, outputOctets: 0 }, clock);
+  check("router clock 1 day ahead: interim", fut.status, "rejected_future_timestamp");
+  const realTick = await recordAccountingTick(db, { acctUniqueId: gs.sess.acct_unique_id, kind: "interim", at: t(300), inputOctets: 0, outputOctets: 0 }, clock);
+  check("next correctly timed interim still accounts (status, seconds)", [realTick.status, realTick.status === "applied" ? realTick.accountSeconds : null], ["applied", 300]);
+  const staleStop = await recordAccountingTick(db, { acctUniqueId: gs.sess.acct_unique_id, kind: "stop", at: t(290), inputOctets: 0, outputOctets: 0 }, clock);
+  check("Stop older than the last interim closes at the watermark", staleStop.status, "stale_stop_closed");
+  check("trial left after the stale Stop (no extra time)", (await getAccountBalance(db, g.id)).trialSecondsRemaining, 3300);
+  const v = await account(db, 1);
+  await live(await session(db, v, 0, 0)).stop(3600);
+  const vid = (await pay(db, v, await pkg(db, "time", 600, null, DAY))).first.entitlementId!;
+  const [ve] = await db.query<Entitlement>("SELECT * FROM entitlements WHERE id = $1", [vid]);
+  const vu = Math.ceil(ve.valid_until!.getTime() / 1000) - BASE;
+  const vs = live(await session(db, v, 0, vu - 300));
+  const split = got(await vs.tick(vu + 300));
+  check("tick spans valid_until: charged to the grant / unbilled after expiry", [split.debits.map((d) => d.seconds), split.unbilledSeconds], [[300], 300]);
+  check("grant ended by validity, no trial earned (D7)", [split.expiredGrantIds.length, split.laterTrialIssued, split.phase], [1, false, "trial_exhausted"]);
 
   await db.close();
   console.log(`\nALL CHECKS PASSED (${checks} checks)`);

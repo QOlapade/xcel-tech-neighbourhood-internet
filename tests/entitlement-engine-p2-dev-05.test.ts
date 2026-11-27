@@ -12,17 +12,25 @@ import { registerDevice, removeDevice } from "../src/db/devices.ts";
 import { createPayment, ingestPaymentWebhook, recordPaymentReversal } from "../src/db/payments.ts";
 import type { Entitlement, Package, RadiusSession, TrialCycle } from "../src/db/types.ts";
 import {
-  allocateUsage, assertCount, BYTES_PER_GB, BYTES_PER_KB, BYTES_PER_MB, connectOutcome, deriveLifecyclePhase,
+  allocateUsage, assertCount, configureEngine, ENGINE_DEFAULTS, BYTES_PER_GB, BYTES_PER_KB, BYTES_PER_MB, connectOutcome, deriveLifecyclePhase,
   evaluateExpiries, getAccountBalance, gb, InvalidQuantity, isAllowedLifecycleTransition, LIFECYCLE_EDGES, LIFECYCLE_PHASES,
   mb, minutes, newlyCoveredSeconds, normalize, orderGrants, PHASE_TO_TRIAL_STATUS, recordAccountingTick,
   recordSessionInterruption, recordWanInterruption, recordWanRestored, startDeviceSession, subtract, totalLength,
   TRIAL_CYCLE_SECONDS, type GrantBalance, type LifecyclePhase, type TickResult,
 } from "../src/engine/index.ts";
+import { expireEntitlementTx } from "../src/db/entitlements.ts";
+import type { Queryable } from "../src/db/client.ts";
 import { count, createCustomer, createTestPackage, freshDb, nextMac, stubVerifier, success, webhook } from "./helpers.ts";
 
 const BASE = Math.floor(Date.now() / 1000);
 const t = (s: number) => new Date((BASE + s) * 1000);
+/** valid_until as a whole-second offset from BASE, rounded up like the engine's validity boundary. */
+const toBase = (d: Date) => Math.ceil(d.getTime() / 1000) - BASE;
 const DAY = 86_400;
+// The scenarios run on a synthetic timeline up to a few days ahead of BASE, so the engine's
+// server clock is pinned 30 days ahead for this file. The router-clock guard tests below pass
+// their own `now` per call.
+configureEngine({ now: () => t(30 * DAY) });
 
 // ---- harness -----------------------------------------------------------------------------
 
@@ -119,7 +127,7 @@ describe("P2-DEV-05 pure engine functions", () => {
       .map((x) => x.id), ["early", "tie-a", "tie-b", "late", "trial"]);
   });
 
-  it("E-ALLOC spill: a tick that finishes one grant carries only the exhausted dimension to the next", () => {
+  it("E-ALLOC spill: a tick that finishes one grant carries the pro-rata residual of both dimensions to the next", () => {
     const grants: GrantBalance[] = [
       { id: "A", source: "paid", timeRemaining: 100, dataRemaining: null, validUntil: 10, activatedAt: 0 },
       { id: "B", source: "paid", timeRemaining: 500, dataRemaining: null, validUntil: 20, activatedAt: 0 },
@@ -128,10 +136,12 @@ describe("P2-DEV-05 pure engine functions", () => {
     assert.deepEqual(r.debits.map((d) => [d.grantId, d.seconds, d.exhaustedBy]), [["A", 100, "time"], ["B", 150, null]]);
     assert.equal(r.unbilledSeconds, 0);
     // Combined grant: data hits first; the residual data moves on, time was absorbed.
+    // Combined grant: data hits first at 50/80 of the tick; time used up to then is
+    // floor(10 * 50 / 80) = 6 s; the residual 4 s and 30 bytes move on (here: unbilled).
     const c = allocateUsage([{ id: "C", source: "paid", timeRemaining: 1000, dataRemaining: 50, validUntil: 1, activatedAt: 0 }], { seconds: 10, bytes: 80 });
-    assert.deepEqual(c.debits.map((d) => [d.seconds, d.bytes, d.exhaustedBy]), [[10, 50, "data"]]);
+    assert.deepEqual(c.debits.map((d) => [d.seconds, d.bytes, d.exhaustedBy]), [[6, 50, "data"]]);
     assert.equal(c.unbilledBytes, 30);
-    assert.equal(c.unbilledSeconds, 0);
+    assert.equal(c.unbilledSeconds, 4);
   });
 
   it("E-ALLOC invariant: debits never exceed usage or any remaining balance (10,000 seeded cases)", () => {
@@ -684,5 +694,168 @@ describe("P2-DEV-05 WAN / session interruption", () => {
     const s2 = await connect(db, a, 0, 6000);
     applied(await s2.stop(6300));
     assert.equal((await bal(db, a)).trialSecondsRemaining, 2400);
+  });
+});
+
+// ---- SWE review fixes (review of 1b6655b, repro /workspace/review-p2dev05/repro.ts) --------
+
+describe("P2-DEV-05 SWE review regressions", () => {
+  let db: Db;
+  before(async () => { db = await freshDb(); });
+
+  it("E-SWE1 D6 single-tick vs split-tick equivalence: paid 600 s + kept trial 600 s, 1,300 s used, no cycle-2 trial either way", async () => {
+    const pkg = await createTestPackage(db, { type: "time", timeSeconds: 600, validitySeconds: 7 * DAY });
+    const outcomes: unknown[] = [];
+    for (const split of [false, true]) {
+      const a = await newAccount(db);
+      const s = await connect(db, a, 0, 0);
+      await s.tick(3000);
+      assert.equal((await bal(db, a)).trialSecondsRemaining, 600);
+      await pay(db, a, pkg);
+      const results = split ? [await s.tick(3600), await s.tick(4300)] : [await s.tick(4300)];
+      const r = applied(results[results.length - 1]);
+      const b = await bal(db, a);
+      const charged = results.reduce((n, x) => n + applied(x).debits.reduce((m, d) => m + d.seconds, 0), 0);
+      outcomes.push({
+        phase: b.phase, trialStatus: b.trialStatus, laterTrialIssued: results.some((x) => applied(x).laterTrialIssued),
+        cycles: (await cycles(db, a)).map((c) => [c.cycle_number, c.status]), charged, unbilled: r.unbilledSeconds,
+      });
+    }
+    assert.deepEqual(outcomes[0], outcomes[1], "one 1,300 s tick == 600 s + 700 s ticks");
+    assert.deepEqual(outcomes[0], {
+      phase: "trial_exhausted", trialStatus: "payment_required", laterTrialIssued: false,
+      cycles: [[1, "exhausted"]], charged: 1200, unbilled: 100,
+    });
+  });
+
+  it("E-SWE2a router clock ahead: a future interim is rejected and audited, charges nothing, and later real packets still account", async () => {
+    const a = await newAccount(db);
+    const s = await connect(db, a, 0, 0);
+    const opts = { now: () => t(100) };
+    const future = await recordAccountingTick(db, { acctUniqueId: s.s.acct_unique_id, kind: "interim", at: t(DAY), inputOctets: mb(1), outputOctets: 0 }, opts);
+    assert.equal(future.status, "rejected_future_timestamp");
+    assert.equal(future.status === "rejected_future_timestamp" && future.sessionClosed, false);
+    assert.equal((await bal(db, a)).trialSecondsRemaining, 3600, "nothing charged");
+    const [audit] = await db.query<{ action: string; actor_type: string; after_state: Record<string, unknown> }>(
+      "SELECT action, actor_type, after_state FROM audit_logs WHERE entity_id = $1", [s.s.id]);
+    assert.equal(audit.action, "accounting.future_timestamp_rejected");
+    assert.equal(audit.actor_type, "radius");
+    assert.equal(audit.after_state.max_clock_skew_seconds, ENGINE_DEFAULTS.maxClockSkewSeconds);
+    // Within tolerance (server now 100 s, tolerance 300 s): accepted.
+    const real = applied(await recordAccountingTick(db, { acctUniqueId: s.s.acct_unique_id, kind: "interim", at: t(300), inputOctets: mb(1), outputOctets: 0 }, opts));
+    assert.equal(real.accountSeconds, 300);
+    assert.equal(real.dataBytes, 1_000_000);
+    assert.equal((await bal(db, a)).trialSecondsRemaining, 3300);
+    // Just past the tolerance is rejected; configurable tolerance.
+    assert.equal((await recordAccountingTick(db, { acctUniqueId: s.s.acct_unique_id, kind: "interim", at: t(401), inputOctets: mb(1), outputOctets: 0 }, opts)).status, "rejected_future_timestamp");
+    assert.equal((await recordAccountingTick(db, { acctUniqueId: s.s.acct_unique_id, kind: "interim", at: t(401), inputOctets: mb(1), outputOctets: 0 }, { ...opts, maxClockSkewSeconds: 301 })).status, "applied");
+  });
+
+  it("E-SWE2a a future-dated Stop closes the session at its watermark; a future Acct-Start is refused", async () => {
+    const a = await newAccount(db);
+    const s = await connect(db, a, 0, 0);
+    await s.tick(600);
+    const opts = { now: () => t(700) };
+    const r = await recordAccountingTick(db, { acctUniqueId: s.s.acct_unique_id, kind: "stop", at: t(5 * DAY), inputOctets: 0, outputOctets: 0 }, opts);
+    assert.equal(r.status, "rejected_future_timestamp");
+    assert.equal(r.status === "rejected_future_timestamp" && r.sessionClosed, true);
+    const [row] = await db.query<RadiusSession>("SELECT * FROM radius_sessions WHERE id = $1", [s.s.id]);
+    assert.equal(row.status, "stopped");
+    assert.deepEqual(row.stopped_at, t(600));
+    assert.equal((await bal(db, a)).trialSecondsRemaining, 3000);
+    const start = await startDeviceSession(db, { customerId: a.customerId, deviceId: a.devices[0], acctSessionId: "FUTURE", at: t(DAY) }, opts);
+    assert.equal(start.ok, false);
+    assert.equal(!start.ok && start.reason, "future_timestamp");
+    assert.equal(await count(db, "SELECT count(*) AS n FROM audit_logs WHERE action = 'accounting.future_timestamp_rejected' AND (entity_id = $1 OR entity_id = $2)", [s.s.id, a.devices[0]]), 2);
+  });
+
+  it("E-SWE2b a Stop older than the last interim closes the session at the watermark with zero extra time", async () => {
+    const a = await newAccount(db);
+    const s = await connect(db, a, 0, 0);
+    await s.tick(600);
+    const r = await s.stop(590, mb(3));
+    assert.equal(r.status, "stale_stop_closed");
+    assert.deepEqual(r.status === "stale_stop_closed" && r.closedAt, t(600));
+    const [row] = await db.query<RadiusSession>("SELECT * FROM radius_sessions WHERE id = $1", [s.s.id]);
+    assert.equal(row.status, "stopped");
+    assert.deepEqual(row.stopped_at, t(600));
+    assert.equal((await bal(db, a)).trialSecondsRemaining, 3000, "only the 600 s before the watermark were charged");
+    assert.equal((await s.tick(900)).status, "session_closed");
+  });
+
+  it("E-SWE3 a tick spanning valid_until is split: post-expiry seconds never hit the expired grant and earn no trial (D7)", async () => {
+    const a = await afterFirstTrial(db);
+    const id = await pay(db, a, await createTestPackage(db, { type: "time", timeSeconds: 600, validitySeconds: DAY }));
+    const vu = toBase((await ent(db, id)).valid_until!);
+    const s = await connect(db, a, 0, vu - 300);
+    const r = applied(await s.tick(vu + 300));
+    assert.deepEqual(r.debits.map((d) => [d.grantId, d.seconds, d.exhaustedBy]), [[id, 300, null]]);
+    assert.equal(r.unbilledSeconds, 300);
+    assert.deepEqual(r.expiredGrantIds, [id]);
+    const e = await ent(db, id);
+    assert.equal(e.status, "expired");
+    assert.equal(e.ended_reason, "validity_expired");
+    assert.equal(e.time_used_seconds, 300, "300 s left unused at expiry");
+    assert.equal(r.laterTrialIssued, false);
+    assert.equal((await cycles(db, a)).length, 1, "D7: no trial earned");
+    assert.equal(r.phase, "trial_exhausted");
+    assert.equal(r.disconnectRequired, true);
+  });
+
+  it("E-SWE3 the post-expiry part of a split tick rolls over to the next valid grant", async () => {
+    const a = await afterFirstTrial(db);
+    const shortId = await pay(db, a, await createTestPackage(db, { type: "time", timeSeconds: 600, validitySeconds: DAY }));
+    const longId = await pay(db, a, await createTestPackage(db, { type: "time", timeSeconds: 3600, validitySeconds: 7 * DAY }));
+    const vu = toBase((await ent(db, shortId)).valid_until!);
+    const s = await connect(db, a, 0, vu - 300);
+    const r = applied(await s.tick(vu + 300, mb(60)));
+    assert.deepEqual(r.debits.map((d) => [d.grantId, d.seconds]), [[shortId, 300], [longId, 300]]);
+    assert.equal(r.unbilledSeconds, 0);
+    assert.equal((await ent(db, shortId)).ended_reason, "validity_expired");
+    assert.equal((await ent(db, longId)).time_used_seconds, 300);
+    assert.equal(r.phase, "paid_active");
+  });
+
+  it("E-SWE4 expireEntitlement locks the customer row before the entitlement row", async () => {
+    const a = await afterFirstTrial(db);
+    const id = await pay(db, a, await createTestPackage(db, { type: "time", timeSeconds: 600, validitySeconds: DAY }));
+    const at = new Date((await ent(db, id)).valid_until!.getTime() + 1000);
+    const locks: string[] = [];
+    await db.transaction(async (tx) => {
+      const spy: Queryable = {
+        query: (sql, params) => {
+          const m = /FROM\s+(\w+)\s+WHERE[\s\S]*FOR UPDATE/i.exec(sql);
+          if (m) locks.push(m[1]);
+          return tx.query(sql, params);
+        },
+        exec: (sql) => tx.exec(sql),
+      };
+      await expireEntitlementTx(spy, { entitlementId: id, at });
+    });
+    assert.equal(locks[0], "customers");
+    assert.ok(locks.indexOf("customers") < locks.indexOf("entitlements"), `lock order ${locks.join(" -> ")}`);
+    assert.equal((await ent(db, id)).ended_reason, "validity_expired");
+  });
+
+  it("E-SWE5 a service-interrupting WAN window with no recorded restore stops excluding time after maxOpenInterruptionSeconds", async () => {
+    const db2 = await freshDb();
+    const a = await newAccount(db2);
+    const s = new Sess(db2, (await startDeviceSession(db2, { customerId: a.customerId, deviceId: a.devices[0], acctSessionId: "OPEN", at: t(0) }) as { session: RadiusSession }).session);
+    await recordWanInterruption(db2, { interruptionId: "never-restored", wanLabel: "airtel", startedAt: t(100), serviceInterrupted: true });
+    const r = applied(await s.tick(100 + 30 * DAY - 1));
+    assert.equal(r.accountSeconds, 100 + 30 * DAY - 1 - ENGINE_DEFAULTS.maxOpenInterruptionSeconds);
+    assert.equal((await bal(db2, a)).phase, "trial_exhausted", "usage is not free indefinitely");
+    await db2.close();
+  });
+
+  it("E-SWE5 mixed stack: a time-only grant running out mid-tick hands the pro-rata data to the data grant", () => {
+    const r = allocateUsage([
+      { id: "a", source: "paid", timeRemaining: 60, dataRemaining: null, validUntil: 1, activatedAt: 0 },
+      { id: "b", source: "paid", timeRemaining: null, dataRemaining: gb(5), validUntil: 2, activatedAt: 0 },
+    ], { seconds: 600, bytes: gb(1) });
+    assert.deepEqual(r.debits.map((d) => [d.grantId, d.seconds, d.bytes, d.exhaustedBy]), [["a", 60, 0, "time"], ["b", 0, 900_000_000, null]]);
+    assert.deepEqual([r.unbilledSeconds, r.unbilledBytes], [0, 0]);
+    const g = (id: string): GrantBalance => ({ id, source: "paid", timeRemaining: 10, dataRemaining: null, validUntil: 5, activatedAt: 5 });
+    assert.deepEqual(orderGrants([g("b"), g("a")]).map((x) => x.id), orderGrants([g("a"), g("b")]).map((x) => x.id));
   });
 });

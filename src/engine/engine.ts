@@ -18,6 +18,9 @@
 //                             once while >= 1 device is connected). Data is the octet delta,
 //                             summed into the one shared balance. Idempotent: a repeated or
 //                             older tick is a no-op; the usage_records unique key is the backstop.
+//                             An older Stop closes the session at its watermark; a timestamp
+//                             beyond server now + maxClockSkewSeconds is rejected and audited.
+//                             Intervals are split at grant validity boundaries (D7).
 //   * recordSessionInterruption - an abrupt end (WAN outage, NAS lost the session). The
 //                             session closes at its LAST ACCOUNTED point, so nothing after it is
 //                             charged, and late packets for the closed session are ignored.
@@ -30,18 +33,19 @@
 // Payments are credited by ingestPaymentWebhook (src/db/payments.ts): one verified payment
 // activates exactly its own package and never a trial; reversals revoke without a trial (D7).
 import type { Db, Queryable } from "../db/client.ts";
-import { ContractError, lockCustomer } from "../db/common.ts";
+import { ContractError, lockCustomer, writeAudit } from "../db/common.ts";
 import {
   connectDeviceTx, expireEntitlementTx, loadTrialFacts, maybeIssueLaterTrial, syncTrialStatus,
 } from "../db/entitlements.ts";
 import type {
-  Entitlement, NetworkEvent, RadiusSession, RadiusUser, TrialCycle, TrialStatus, UsageRecord,
+  Entitlement, Json, NetworkEvent, RadiusSession, RadiusUser, TrialCycle, TrialStatus, UsageRecord,
 } from "../db/types.ts";
 import { allocateUsage, orderGrants, type GrantBalance, type GrantDebit } from "./allocation.ts";
 import { newlyCoveredSeconds, type Interval } from "./intervals.ts";
 import {
   assertLifecycleTransition, deriveLifecyclePhase, phaseAllowsTraffic, type LifecyclePhase,
 } from "./lifecycle.ts";
+import { resolveEngineOptions, type EngineOptions, type ResolvedEngineOptions } from "./options.ts";
 import { assertCount, fromEpochSeconds, toEpochSeconds } from "./units.ts";
 
 // ---- lifecycle -------------------------------------------------------------------------
@@ -84,8 +88,8 @@ async function expireDueTx(tx: Queryable, customerId: string, at: Date): Promise
   return due.map((d) => d.id);
 }
 
-async function applyDebit(tx: Queryable, ent: Entitlement, d: GrantDebit, usageRecordId: number): Promise<void> {
-  const keyBase = `usage:${usageRecordId}:${ent.id}`;
+async function applyDebit(tx: Queryable, ent: Entitlement, d: GrantDebit, usageRecordId: number, segment: number): Promise<void> {
+  const keyBase = `usage:${usageRecordId}:${segment}:${ent.id}`;
   if (d.seconds > 0) {
     await tx.query(
       `INSERT INTO entitlement_ledger
@@ -131,16 +135,37 @@ async function applyDebit(tx: Queryable, ent: Entitlement, d: GrantDebit, usageR
 
 export type StartSessionResult =
   | { ok: true; duplicate: boolean; session: RadiusSession; phase: LifecyclePhase; trialStatus: TrialStatus; startedTrialCycle: number | null }
-  | { ok: false; reason: "payment_required" | "account_not_active"; phase: LifecyclePhase; trialStatus: TrialStatus };
+  | {
+      ok: false;
+      reason: "payment_required" | "account_not_active" | "future_timestamp";
+      phase: LifecyclePhase;
+      trialStatus: TrialStatus;
+    };
+
+/** True (and an audit_logs row is written) when a NAS timestamp is beyond server now + tolerance. */
+async function rejectFutureTimestamp(
+  tx: Queryable, o: ResolvedEngineOptions, at: Date, entity: { type: string; id: string | null }, details: Json,
+): Promise<boolean> {
+  const serverNow = o.now();
+  if (toEpochSeconds(at) <= toEpochSeconds(serverNow) + o.maxClockSkewSeconds) return false;
+  await writeAudit(tx, {
+    actor_type: "radius", action: "accounting.future_timestamp_rejected", entity_type: entity.type, entity_id: entity.id,
+    after_state: { ...details, reported_at: at.toISOString(), server_now: serverNow.toISOString(), max_clock_skew_seconds: o.maxClockSkewSeconds },
+  });
+  return true;
+}
 
 /**
  * A registered device authenticated and its accounting session starts at `at`.
- * Idempotent on acctUniqueId (a repeated Acct-Start returns the existing session).
+ * Idempotent on acctUniqueId (a repeated Acct-Start returns the existing session). A start
+ * time beyond server now + maxClockSkewSeconds is refused (`future_timestamp`) and audited.
  */
 export function startDeviceSession(
   db: Db,
   input: { customerId: string; deviceId: string; acctSessionId: string; acctUniqueId?: string; at: Date },
+  options?: EngineOptions,
 ): Promise<StartSessionResult> {
+  const o = resolveEngineOptions(options);
   const acctUniqueId = input.acctUniqueId ?? `${input.deviceId}:${input.acctSessionId}`;
   return db.transaction(async (tx): Promise<StartSessionResult> => {
     const customer = await lockCustomer(tx, input.customerId);
@@ -151,6 +176,10 @@ export function startDeviceSession(
       return { ok: true, duplicate: true, session: existing, phase, trialStatus: customer.trial_status, startedTrialCycle: null };
     }
     const before = await loadLifecyclePhase(tx, customer.id);
+    if (await rejectFutureTimestamp(tx, o, input.at, { type: "registered_devices", id: input.deviceId },
+      { packet: "start", acct_unique_id: acctUniqueId, customer_id: customer.id })) {
+      return { ok: false, reason: "future_timestamp", phase: before, trialStatus: customer.trial_status };
+    }
     if (customer.account_status !== "active") {
       return { ok: false, reason: "account_not_active", phase: before, trialStatus: customer.trial_status };
     }
@@ -172,28 +201,36 @@ export function startDeviceSession(
   });
 }
 
+interface TickBase { sessionId: string; phase: LifecyclePhase; trialStatus: TrialStatus }
+
 export type TickResult =
-  | { status: "duplicate" | "stale" | "session_closed"; sessionId: string; phase: LifecyclePhase; trialStatus: TrialStatus }
-  | {
+  | (TickBase & { status: "duplicate" | "stale" | "session_closed" })
+  /** A Stop older than the session's last accounted point: closed there, nothing charged. */
+  | (TickBase & { status: "stale_stop_closed"; closedAt: Date })
+  /**
+   * Timestamp beyond server now + maxClockSkewSeconds: nothing charged, the watermark does not
+   * move, an audit_logs row is written. A future-dated Stop still closes the session at its
+   * last accounted point (sessionClosed: true) so it can never stay open indefinitely.
+   */
+  | (TickBase & { status: "rejected_future_timestamp"; sessionClosed: boolean; serverNow: Date })
+  | (TickBase & {
       status: "applied";
-      sessionId: string;
       usageRecordId: number;
       /** Account seconds charged for this tick (after de-duplication and interruption windows). */
       accountSeconds: number;
       /** Device seconds in this tick's interval (before de-duplication). */
       deviceSeconds: number;
       dataBytes: number;
+      /** In order. One tick may debit a grant more than once if it was split at a validity boundary. */
       debits: GrantDebit[];
       unbilledSeconds: number;
       unbilledBytes: number;
       expiredGrantIds: string[];
       laterTrialIssued: boolean;
-      phase: LifecyclePhase;
-      trialStatus: TrialStatus;
       accessAllowed: boolean;
       /** True when the account can no longer carry traffic: the NAS must disconnect (P2-DEV-08). */
       disconnectRequired: boolean;
-    };
+    });
 
 export interface TickInput {
   acctUniqueId: string;
@@ -205,7 +242,11 @@ export interface TickInput {
   terminateCause?: string;
 }
 
-async function loadInterruptionWindows(tx: Queryable, from: Date, to: Date): Promise<Interval[]> {
+/**
+ * Service-interrupting WAN windows overlapping [from, to). A window with no recorded restore
+ * ends maxOpenInterruptionSeconds after it started (it never makes usage free indefinitely).
+ */
+async function loadInterruptionWindows(tx: Queryable, from: Date, to: Date, o: ResolvedEngineOptions): Promise<Interval[]> {
   const rows = await tx.query<{ started: Date; restored: Date | null }>(
     `SELECT f.occurred_at AS started,
             (SELECT min(r.occurred_at) FROM network_events r
@@ -215,36 +256,76 @@ async function loadInterruptionWindows(tx: Queryable, from: Date, to: Date): Pro
     [to]);
   const fromSec = toEpochSeconds(from);
   return rows
-    .map((r) => ({ start: toEpochSeconds(r.started), end: r.restored ? toEpochSeconds(r.restored) : Number.MAX_SAFE_INTEGER }))
+    .map((r) => {
+      const start = toEpochSeconds(r.started);
+      const cap = start + o.maxOpenInterruptionSeconds;
+      return { start, end: r.restored ? toEpochSeconds(r.restored) : cap };
+    })
     .filter((w) => w.end > fromSec);
 }
 
-export function recordAccountingTick(db: Db, input: TickInput): Promise<TickResult> {
+/** Closes an open session at its last accounted point: no further time can be charged. */
+async function closeAtWatermark(tx: Queryable, session: RadiusSession, cause: string): Promise<Date> {
+  const closedAt = session.last_interim_at ?? session.started_at;
+  await tx.query(`UPDATE radius_sessions SET status = 'stopped', stopped_at = $2, terminate_cause = $3 WHERE id = $1`,
+    [session.id, closedAt, cause]);
+  return closedAt;
+}
+
+/** Splits [start, end) at every boundary strictly inside it. */
+function splitAt(target: Interval, boundaries: readonly number[]): Interval[] {
+  const cuts = [...new Set(boundaries.filter((b) => b > target.start && b < target.end))].sort((a, b) => a - b);
+  const out: Interval[] = [];
+  let cursor = target.start;
+  for (const c of cuts) { out.push({ start: cursor, end: c }); cursor = c; }
+  out.push({ start: cursor, end: target.end });
+  return out;
+}
+
+export function recordAccountingTick(db: Db, input: TickInput, options?: EngineOptions): Promise<TickResult> {
   assertCount("inputOctets", input.inputOctets);
   assertCount("outputOctets", input.outputOctets);
+  const o = resolveEngineOptions(options);
   return db.transaction(async (tx): Promise<TickResult> => {
     const [peek] = await tx.query<RadiusSession>("SELECT * FROM radius_sessions WHERE acct_unique_id = $1", [input.acctUniqueId]);
     if (!peek) throw new ContractError("session_not_found", `no accounting session ${input.acctUniqueId}`);
     const customer = await lockCustomer(tx, peek.customer_id);
     const [session] = await tx.query<RadiusSession>("SELECT * FROM radius_sessions WHERE id = $1 FOR UPDATE", [peek.id]);
     const before = await loadLifecyclePhase(tx, customer.id);
-    const noop = (status: "duplicate" | "stale" | "session_closed"): TickResult =>
-      ({ status, sessionId: session.id, phase: before, trialStatus: customer.trial_status });
+    const base: TickBase = { sessionId: session.id, phase: before, trialStatus: customer.trial_status };
 
     // A closed session (normal stop, or closed at its last accounted point by an interruption)
     // never charges again: late or repeated packets are acknowledged and ignored.
-    if (session.status === "stopped") return noop("session_closed");
+    if (session.status === "stopped") return { ...base, status: "session_closed" };
+
+    // Router clock guard: a timestamp beyond server now + tolerance is never charged and never
+    // moves the watermark (so later, correctly timed packets still account normally).
+    const serverNow = o.now();
+    if (await rejectFutureTimestamp(tx, o, input.at, { type: "radius_sessions", id: session.id },
+      { packet: input.kind, acct_unique_id: input.acctUniqueId, input_octets: input.inputOctets, output_octets: input.outputOctets })) {
+      const sessionClosed = input.kind === "stop";
+      if (sessionClosed) await closeAtWatermark(tx, session, "future_timestamp_stop");
+      return { ...base, status: "rejected_future_timestamp", sessionClosed, serverNow };
+    }
 
     const startSec = toEpochSeconds(session.last_interim_at ?? session.started_at);
     const endSec = toEpochSeconds(input.at);
-    if (endSec < startSec) return noop("stale");
-    if (endSec === startSec && input.kind === "interim") return noop("duplicate");
+    if (endSec < startSec) {
+      // An old Stop (clock step, reordering) still ends the session: close it at the last
+      // accounted point, like an interruption, so it can never stay active indefinitely.
+      if (input.kind === "stop") {
+        const closedAt = await closeAtWatermark(tx, session, input.terminateCause ?? "stale_stop");
+        return { ...base, status: "stale_stop_closed", closedAt };
+      }
+      return { ...base, status: "stale" };
+    }
+    if (endSec === startSec && input.kind === "interim") return { ...base, status: "duplicate" };
     const source = input.kind === "stop" ? "radius_stop" : "radius_interim";
     const periodStart = fromEpochSeconds(startSec);
     const periodEnd = fromEpochSeconds(endSec);
     const [dup] = await tx.query("SELECT 1 FROM usage_records WHERE radius_session_id = $1 AND source = $2 AND period_end = $3",
       [session.id, source, periodEnd]);
-    if (dup) return noop("duplicate");
+    if (dup) return { ...base, status: "duplicate" };
 
     // Data: the octet delta since the last accepted counters (a counter that goes backwards is 0).
     const inDelta = Math.max(0, input.inputOctets - session.input_octets);
@@ -260,32 +341,68 @@ export function recordAccountingTick(db: Db, input: TickInput): Promise<TickResu
         WHERE customer_id = $1 AND period_end > $2 AND period_start < $3`, [customer.id, periodStart, periodEnd]);
     const covered: Interval[] = [
       ...accounted.map((r) => ({ start: toEpochSeconds(r.period_start), end: toEpochSeconds(r.period_end) })),
-      ...(await loadInterruptionWindows(tx, periodStart, periodEnd)),
+      ...(await loadInterruptionWindows(tx, periodStart, periodEnd, o)),
     ];
     const accountSeconds = newlyCoveredSeconds(target, covered);
 
-    // Validity is evaluated at the start of the interval (D7: expiry never earns a trial).
-    const expiredGrantIds = await expireDueTx(tx, customer.id, periodStart);
-    const active = await tx.query<Entitlement>(
-      `SELECT * FROM entitlements WHERE customer_id = $1 AND status = 'active' FOR UPDATE`, [customer.id]);
-    const byId = new Map(active.map((e) => [e.id, e]));
-    const allocation = allocateUsage(active.map(toBalance), { seconds: accountSeconds, bytes: dataBytes });
+    // Validity boundaries: the interval is split at every active paid grant's valid_until inside
+    // it, and each segment is charged only to grants still valid at the segment's start, so no
+    // post-expiry second is ever charged to an expired grant (D7: expiry never earns a trial).
+    // Data is spread over the segments in proportion to their length (integer, exact total).
+    const validUntils = await tx.query<{ valid_until: Date }>(
+      `SELECT valid_until FROM entitlements
+        WHERE customer_id = $1 AND source_type = 'paid' AND status = 'active' AND valid_until > $2 AND valid_until < $3`,
+      [customer.id, periodStart, periodEnd]);
+    // valid_until carries sub-second precision; a boundary is rounded UP to the next whole
+    // second (the grant covers the second in which it expires), which is also the first
+    // segment start at which expireDueTx (valid_until <= start) ends it.
+    const segments = splitAt(target, validUntils.map((r) => Math.ceil(r.valid_until.getTime() / 1000)));
+    const span = endSec - startSec;
 
     const [record] = await tx.query<UsageRecord>(
       `INSERT INTO usage_records (customer_id, entitlement_id, radius_session_id, device_id, source, period_start, period_end,
                                   account_connected_seconds, input_octets, output_octets)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
-      [customer.id, allocation.debits[0]?.grantId ?? null, session.id, session.device_id, source, periodStart, periodEnd,
-        accountSeconds, inDelta, outDelta]);
-    for (const d of allocation.debits) await applyDebit(tx, byId.get(d.grantId)!, d, record.id);
+       VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+      [customer.id, session.id, session.device_id, source, periodStart, periodEnd, accountSeconds, inDelta, outDelta]);
 
-    // A later trial is earned only when the LAST active paid grant is exhausted by usage (D4),
-    // and never duplicated when a trial is already open (D6). The contract re-checks both.
+    const debits: GrantDebit[] = [];
+    const expiredGrantIds: string[] = [];
+    let unbilledSeconds = 0;
+    let unbilledBytes = 0;
     let laterTrialIssued = false;
-    const lastPaidExhausted = [...allocation.debits].reverse().find((d) => d.source === "paid" && d.exhaustedBy);
-    if (lastPaidExhausted) {
-      const [ent] = await tx.query<Entitlement>("SELECT * FROM entitlements WHERE id = $1", [lastPaidExhausted.grantId]);
-      laterTrialIssued = (await maybeIssueLaterTrial(tx, ent)) !== null;
+    let bytesPlaced = 0;
+    let elapsed = 0;
+    for (const [i, seg] of segments.entries()) {
+      elapsed += seg.end - seg.start;
+      const bytesUpTo = span === 0 ? dataBytes : Number((BigInt(dataBytes) * BigInt(elapsed)) / BigInt(span));
+      const segBytes = (i === segments.length - 1 ? dataBytes : bytesUpTo) - bytesPlaced;
+      bytesPlaced += segBytes;
+      const segSeconds = newlyCoveredSeconds(seg, covered);
+
+      expiredGrantIds.push(...await expireDueTx(tx, customer.id, fromEpochSeconds(seg.start)));
+      const active = await tx.query<Entitlement>(
+        `SELECT * FROM entitlements WHERE customer_id = $1 AND status = 'active' FOR UPDATE`, [customer.id]);
+      const byId = new Map(active.map((e) => [e.id, e]));
+      const allocation = allocateUsage(active.map(toBalance), { seconds: segSeconds, bytes: segBytes });
+      for (const d of allocation.debits) {
+        const ent = byId.get(d.grantId)!;
+        await applyDebit(tx, ent, d, record.id, i);
+        debits.push(d);
+        // D4/D6: decide on a later trial the moment a PAID grant is used up, before any kept
+        // trial is debited, so one long tick and several short ticks give the same result.
+        // maybeIssueLaterTrial refuses while another paid grant is active or a trial is open.
+        if (d.source === "paid" && d.exhaustedBy) {
+          const [exhausted] = await tx.query<Entitlement>("SELECT * FROM entitlements WHERE id = $1", [d.grantId]);
+          if ((await maybeIssueLaterTrial(tx, exhausted)) !== null) laterTrialIssued = true;
+        }
+      }
+      unbilledSeconds += allocation.unbilledSeconds;
+      unbilledBytes += allocation.unbilledBytes;
+    }
+    // Grants whose validity ends exactly at the end of this interval end now as well.
+    expiredGrantIds.push(...await expireDueTx(tx, customer.id, periodEnd));
+    if (debits.length > 0) {
+      await tx.query("UPDATE usage_records SET entitlement_id = $2 WHERE id = $1", [record.id, debits[0].grantId]);
     }
 
     await tx.query(
@@ -298,7 +415,7 @@ export function recordAccountingTick(db: Db, input: TickInput): Promise<TickResu
               terminate_cause = CASE WHEN $7::boolean THEN $8 ELSE terminate_cause END
         WHERE id = $1`,
       [session.id, periodEnd, endSec - toEpochSeconds(session.started_at), input.inputOctets, input.outputOctets,
-        allocation.debits[0]?.grantId ?? null, input.kind === "stop", input.terminateCause ?? "User-Request"]);
+        debits[0]?.grantId ?? null, input.kind === "stop", input.terminateCause ?? "User-Request"]);
 
     const settled = await settle(tx, customer.id, before);
     return {
@@ -308,9 +425,9 @@ export function recordAccountingTick(db: Db, input: TickInput): Promise<TickResu
       accountSeconds,
       deviceSeconds: endSec - startSec,
       dataBytes,
-      debits: allocation.debits,
-      unbilledSeconds: allocation.unbilledSeconds,
-      unbilledBytes: allocation.unbilledBytes,
+      debits,
+      unbilledSeconds,
+      unbilledBytes,
       expiredGrantIds,
       laterTrialIssued,
       ...settled,

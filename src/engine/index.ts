@@ -4,3 +4,4 @@ export * from "./intervals.ts";
 export * from "./allocation.ts";
 export * from "./lifecycle.ts";
 export * from "./engine.ts";
+export * from "./options.ts";

@@ -240,15 +240,24 @@ export function expireEntitlement(db: Db, input: { entitlementId: string; at?: D
   return db.transaction((tx) => expireEntitlementTx(tx, input));
 }
 
-/** In-transaction form of expireEntitlement (used by the P2-DEV-05 validity sweep). */
+/**
+ * In-transaction form of expireEntitlement (used by the P2-DEV-05 validity sweep).
+ * Lock order is customer row FIRST, then the entitlement row, the same order as ticks,
+ * payments and reversals, so concurrent callers cannot deadlock.
+ */
 export async function expireEntitlementTx(tx: Queryable, input: { entitlementId: string; at?: Date }): Promise<TrialStatus> {
   const at = input.at ?? new Date();
+  const notExpirable = () =>
+    new ContractError("entitlement_not_expirable", `entitlement ${input.entitlementId} is not an active paid entitlement past its validity`);
+  const [owner] = await tx.query<Pick<Entitlement, "customer_id">>(
+    "SELECT customer_id FROM entitlements WHERE id = $1", [input.entitlementId]);
+  if (!owner) throw notExpirable();
+  await lockCustomer(tx, owner.customer_id);
   const [ent] = await tx.query<Entitlement>(
     "SELECT * FROM entitlements WHERE id = $1 FOR UPDATE", [input.entitlementId]);
   if (!ent || ent.source_type !== "paid" || ent.status !== "active" || !ent.valid_until || ent.valid_until > at) {
-    throw new ContractError("entitlement_not_expirable", `entitlement ${input.entitlementId} is not an active paid entitlement past its validity`);
+    throw notExpirable();
   }
-  await lockCustomer(tx, ent.customer_id);
   await tx.query(
     `UPDATE entitlements SET status = 'expired', ended_at = now(), ended_reason = 'validity_expired' WHERE id = $1`,
     [ent.id]);
