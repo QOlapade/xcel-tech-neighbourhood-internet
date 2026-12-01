@@ -5,6 +5,7 @@
 import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import Link from "next/link";
+import { devFixturesEnabled } from "@/customer/dev-fixtures.ts";
 import { getCustomerContext } from "@/customer/context.ts";
 import type { DashboardView } from "@/customer/dashboard.ts";
 import { FIXTURE_ACCOUNTS, FIXTURE_KEYS } from "@/customer/fixtures.ts";
@@ -17,6 +18,7 @@ export const metadata: Metadata = { title: "Dashboard" };
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 function Draft() {
+  if (!devFixturesEnabled()) return null;
   return <span className="xt-draft">Draft placeholder copy</span>;
 }
 
@@ -86,7 +88,7 @@ function Dashboard({ view }: { view: DashboardView }) {
         ) : (
           <p className="xt-muted" data-testid="package-expiry" style={{ margin: 0 }}>
             <strong>No active package.</strong> {view.status.code === "trial_exhausted"
-              ? "Your free trial is used up. Packages cannot be bought yet: live payments are closed in this development build."
+              ? "Your free trial is used up. Buy a package to keep going."
               : "No paid package is active."}
           </p>
         )}
@@ -94,7 +96,7 @@ function Dashboard({ view }: { view: DashboardView }) {
           <dt>Account</dt><dd>{view.account.phoneDisplay}</dd>
           <dt>Trial cycles used</dt><dd>{view.trial.cycleCount}</dd>
         </dl>
-        <Link className="xt-btn xt-btn-ghost xt-btn-link" href="/packages">See packages (illustrative)</Link>
+        <Link className="xt-btn xt-btn-ghost xt-btn-link" href="/packages">See packages</Link>
       </section>
 
       <section className="xt-card" aria-labelledby="xt-dev-h">
@@ -145,7 +147,7 @@ function Dashboard({ view }: { view: DashboardView }) {
         )}
       </section>
 
-      {view.placeholders.map((p) => (
+      {devFixturesEnabled() && view.placeholders.map((p) => (
         <section className="xt-card xt-placeholder" key={p.key} data-testid={`placeholder-${p.key}`}>
           <h2>{p.title} <span className="xt-badge xt-badge-draft">{p.copyStatus}</span></h2>
           <p>{p.body}</p>

@@ -28,6 +28,9 @@ https://admin.xceltech.lan {
 	@outsider not remote_ip 192.168.0.0/24 127.0.0.1/8
 	respond @outsider 403
 
+	@internal path /api/internal/*
+	respond @internal 404
+
 	reverse_proxy 127.0.0.1:3000
 }
 

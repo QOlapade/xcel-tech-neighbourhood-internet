@@ -143,7 +143,7 @@ function statusFor(trialStatus: TrialStatus, fixture: boolean, trialRemaining: n
   switch (trialStatus) {
     case "payment_required":
       return { code: "trial_exhausted" as const, headline: "Trial exhausted",
-        detail: `Your one-time ${minutes}-minute free trial has been used up and there is no active package. A package is needed to continue, but live payments are not open in this development build.` };
+        detail: `Your one-time ${minutes}-minute free trial has been used up and there is no active package. Buy a package to keep going.` };
     case "paid_access":
       return { code: "paid_active" as const, headline: fixture ? "Active fixture package" : "Active package",
         detail: fixture

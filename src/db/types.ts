@@ -370,6 +370,7 @@ export interface Tables {
   audit_logs: AuditLog;
   bank_transfer_confirmations: BankTransferConfirmation;
   device_mac_bindings: DeviceMacBinding;
+  portal_login_tokens: PortalLoginToken;
 }
 export type TableName = keyof Tables;
 
@@ -378,8 +379,23 @@ export const TABLE_NAMES: readonly TableName[] = [
   "package_rules", "payment_transactions", "payment_webhooks", "entitlements", "entitlement_ledger",
   "trial_cycles", "trial_history", "radius_users", "radius_sessions", "access_points",
   "network_events", "usage_records", "service_health", "admin_users", "audit_logs",
-  "bank_transfer_confirmations", "device_mac_bindings",
+  "bank_transfer_confirmations", "device_mac_bindings", "portal_login_tokens",
 ];
+
+/** 0013: a one-time login handed to the Omada controller for one device (password stored hashed). */
+export interface PortalLoginToken {
+  id: string;
+  customer_id: string;
+  device_id: string;
+  username: string;
+  password_hash: string;
+  client_ip: string | null;
+  ap_mac: string | null;
+  ssid_name: string | null;
+  expires_at: Date;
+  first_used_at: Date | null;
+  created_at: Date;
+}
 
 /** 0012: the account that owns a device MAC for good (until an admin releases it). */
 export interface DeviceMacBinding {

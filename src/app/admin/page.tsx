@@ -106,11 +106,11 @@ async function OverviewTab() {
         <section className="xa-card">
           <h2>Payments <TestBadge /></h2>
           <dl className="xa-dl">
-            <dt>All-time net (test/fixture)</dt><dd>{o.revenue.allTime.netLabel}</dd>
+            <dt>All-time net</dt><dd>{o.revenue.allTime.netLabel}</dd>
             <dt>Settled charges</dt><dd>{n(o.revenue.allTime.chargeCount)} · {formatNaira(o.revenue.allTime.chargesMinor)}</dd>
             <dt>Reversals</dt><dd>{n(o.revenue.allTime.reversalCount)} · {formatNaira(o.revenue.allTime.reversalsMinor)}</dd>
             <dt>Open payment flags</dt><dd>{o.openPaymentFlags ? <span className="xa-badge xa-badge-warn">{n(o.openPaymentFlags)} to reconcile</span> : "0"}</dd>
-            <dt>Live-mode payment rows</dt><dd>{n(o.revenue.livePaymentRows)} (live payments closed)</dd>
+            <dt>Bank-transfer / live payment rows</dt><dd>{n(o.revenue.livePaymentRows)}</dd>
           </dl>
         </section>
       </div>

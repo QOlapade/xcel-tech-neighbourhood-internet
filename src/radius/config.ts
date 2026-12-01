@@ -21,7 +21,7 @@
 // a real NAS or Omada Controller is P2-DEV-14, behind Quadri's gate and SWE review.
 import { isIP } from "node:net";
 
-export type RadiusMode = "disabled_stub" | "lab_udp";
+export type RadiusMode = "disabled_stub" | "lab_udp" | "omada_live";
 
 export interface RadiusConfig {
   mode: RadiusMode;
@@ -37,7 +37,7 @@ export interface RadiusConfig {
 }
 
 export class RadiusConfigError extends Error {
-  readonly code: "radius_mode_not_supported" | "radius_secret_missing" | "radius_non_loopback_refused" | "radius_invalid_value";
+  readonly code: "radius_mode_not_supported" | "radius_secret_missing" | "radius_non_loopback_refused" | "radius_non_private_refused" | "radius_invalid_value";
   constructor(code: RadiusConfigError["code"], message: string) {
     super(message);
     this.name = "RadiusConfigError";
@@ -64,6 +64,14 @@ export function assertLoopback(host: string, what: string): void {
   }
 }
 
+/** RFC 1918 private IPv4 literal (10/8, 172.16/12, 192.168/16) or loopback. Names are not resolved. */
+export function isPrivateLanAddress(host: string): boolean {
+  if (isLoopback(host)) return true;
+  if (isIP(host) !== 4) return false;
+  const [a, b] = host.split(".").map(Number);
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
 function port(env: Record<string, string | undefined>, names: string[], fallback: number): number {
   for (const n of names) {
     const v = env[n];
@@ -77,10 +85,11 @@ function port(env: Record<string, string | undefined>, names: string[], fallback
 
 export function loadRadiusConfig(env: Record<string, string | undefined> = process.env): RadiusConfig {
   const raw = (env.RADIUS_MODE ?? "").trim();
-  const mode: RadiusMode | null = raw === "" || raw === "disabled_stub" ? "disabled_stub" : raw === "lab_udp" ? "lab_udp" : null;
+  const mode: RadiusMode | null = raw === "" || raw === "disabled_stub" ? "disabled_stub"
+    : raw === "lab_udp" ? "lab_udp" : raw === "omada_live" ? "omada_live" : null;
   if (!mode) {
     throw new RadiusConfigError("radius_mode_not_supported",
-      `RADIUS_MODE=${raw} is not supported; only disabled_stub (default) and lab_udp exist until P2-DEV-14`);
+      `RADIUS_MODE=${raw} is not supported; use disabled_stub (default), lab_udp or omada_live`);
   }
   const interimRaw = env.RADIUS_ACCT_INTERIM_INTERVAL_SECONDS;
   const interim = interimRaw ? Number(interimRaw) : DEFAULT_INTERIM_INTERVAL_SECONDS;
@@ -109,6 +118,19 @@ export function loadRadiusConfig(env: Record<string, string | undefined> = proce
     }
     assertLoopback(cfg.coaHost, "RADIUS_COA_HOST");
     assertLoopback(cfg.authHost, "RADIUS_BIND_HOST");
+  }
+  if (mode === "omada_live") {
+    // Live: FreeRADIUS owns 1812/1813; the app only answers the loopback rlm_rest bridge and
+    // sends RFC 5176 Disconnect / CoA to the Omada NAS on the PRIVATE LAN. Public targets are refused.
+    for (const [n, v] of [["RADIUS_SHARED_SECRET", sharedSecret], ["RADIUS_COA_SECRET", coaSecret], ["RADIUS_BRIDGE_TOKEN", cfg.bridgeToken]] as const) {
+      if (!v || v.length < MIN_SECRET_LENGTH) {
+        throw new RadiusConfigError("radius_secret_missing", `${n} must be set (>= ${MIN_SECRET_LENGTH} characters) for RADIUS_MODE=omada_live`);
+      }
+    }
+    if (!env.RADIUS_COA_HOST) throw new RadiusConfigError("radius_invalid_value", "RADIUS_COA_HOST (the Omada NAS address) is required for RADIUS_MODE=omada_live");
+    if (!isPrivateLanAddress(cfg.coaHost)) {
+      throw new RadiusConfigError("radius_non_private_refused", `RADIUS_COA_HOST ${cfg.coaHost} must be a private LAN IPv4 address (10/8, 172.16/12, 192.168/16)`);
+    }
   }
   return cfg;
 }

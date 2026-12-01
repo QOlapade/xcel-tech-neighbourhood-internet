@@ -1,0 +1,55 @@
+# Xcel Tech — FreeRADIUS virtual server for the LIVE Omada hotspot (RADIUS_MODE=omada_live).
+# Installed by install.sh as /etc/freeradius/3.0/sites-enabled/xcel-live (the stock "default"
+# and "inner-tunnel" sites are disabled so nothing else answers on 1812/1813).
+#
+# FreeRADIUS holds no users and makes no decisions: every Access-Request and Accounting-Request
+# is posted (rlm_rest, JSON) to the app on 127.0.0.1:3000, which checks the one-time portal
+# login + device MAC + the customer's balance and answers Accept / Reject with Session-Timeout,
+# Acct-Interim-Interval and limits.
+server xcel-live {
+	listen {
+		type = auth
+		ipaddr = *
+		port = 1812
+	}
+	listen {
+		type = acct
+		ipaddr = *
+		port = 1813
+	}
+
+	authorize {
+		update control {
+			&REST-HTTP-Header := "X-Radius-Bridge-Token: $ENV{RADIUS_BRIDGE_TOKEN}"
+		}
+		xcel_rest
+		if (ok || updated) {
+			update control {
+				&Auth-Type := Accept
+			}
+		}
+		else {
+			update control {
+				&Auth-Type := Reject
+			}
+		}
+	}
+
+	authenticate {
+	}
+
+	preacct {
+	}
+
+	accounting {
+		update control {
+			&REST-HTTP-Header := "X-Radius-Bridge-Token: $ENV{RADIUS_BRIDGE_TOKEN}"
+		}
+		xcel_rest
+	}
+
+	post-auth {
+		Post-Auth-Type REJECT {
+		}
+	}
+}

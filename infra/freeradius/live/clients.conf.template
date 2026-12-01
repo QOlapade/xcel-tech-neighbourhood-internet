@@ -1,0 +1,41 @@
+# Xcel Tech — RADIUS clients (NAS) allowed to talk to this server. Installed as
+# /etc/freeradius/3.0/clients.conf by install.sh (the stock file is kept as clients.conf.dist).
+# The secret is read from /etc/xcel/radius.env at start-up; it must match the one typed into
+# Omada's RADIUS profile. Only these LAN addresses are accepted.
+#
+# With "External RADIUS + External Web Portal" the Omada controller sends the Access-Request.
+# Accounting may come from the controller or from the AP / gateway depending on firmware, so
+# all three are listed. Remove the ones your logs never show.
+
+client omada-controller {
+	ipaddr = __CONTROLLER_IP__
+	secret = $ENV{RADIUS_SHARED_SECRET}
+	# Omada may not send Message-Authenticator. Try "yes" once things work; if logins then
+	# fail with "missing Message-Authenticator" in `journalctl -u freeradius`, set it back to no.
+	require_message_authenticator = no
+	shortname = omada-controller
+	nas_type = other
+}
+
+client omada-ap {
+	ipaddr = __AP_IP__
+	secret = $ENV{RADIUS_SHARED_SECRET}
+	require_message_authenticator = no
+	shortname = omada-ap
+	nas_type = other
+}
+
+client omada-gateway {
+	ipaddr = __GATEWAY_IP__
+	secret = $ENV{RADIUS_SHARED_SECRET}
+	require_message_authenticator = no
+	shortname = omada-gateway
+	nas_type = other
+}
+
+client localhost {
+	ipaddr = 127.0.0.1
+	secret = $ENV{RADIUS_SHARED_SECRET}
+	shortname = localhost
+	nas_type = other
+}

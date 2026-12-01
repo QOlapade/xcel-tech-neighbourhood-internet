@@ -9,7 +9,7 @@
 // Both refuse non-loopback addresses: the lab never talks to a real NAS (P2-DEV-14).
 import dgram from "node:dgram";
 import { isIP } from "node:net";
-import { assertLoopback } from "./config.ts";
+import { assertLoopback, isPrivateLanAddress, RadiusConfigError } from "./config.ts";
 import {
   attr, decodePacket, describeAttributes, encodeRequest, encodeResponse, ErrorCause, getInt, RadiusCode,
   verifyRequestAuthenticator, verifyResponseAuthenticator, type RadiusPacket, type RawAttribute,
@@ -44,8 +44,15 @@ export class DynAuthClient implements DynAuthSender {
   private readonly retries: number;
   private nextId = Math.floor(Math.random() * 256);
 
-  constructor(opts: { target: DynAuthTarget; timeoutMs?: number; retries?: number }) {
-    assertLoopback(opts.target.host, "Dynamic Authorization target");
+  /** `allowPrivateLan` (RADIUS_MODE=omada_live only): the target may be an RFC 1918 LAN address. */
+  constructor(opts: { target: DynAuthTarget; timeoutMs?: number; retries?: number; allowPrivateLan?: boolean }) {
+    if (opts.allowPrivateLan) {
+      if (!isPrivateLanAddress(opts.target.host)) {
+        throw new RadiusConfigError("radius_non_private_refused", `Dynamic Authorization target ${opts.target.host} is not a private LAN address`);
+      }
+    } else {
+      assertLoopback(opts.target.host, "Dynamic Authorization target");
+    }
     this.target = opts.target;
     this.timeoutMs = opts.timeoutMs ?? 1_000;
     this.retries = opts.retries ?? 2;

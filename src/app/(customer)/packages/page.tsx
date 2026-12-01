@@ -16,7 +16,7 @@ export default async function PackagesPage() {
   return (
     <>
       <section className="xt-hero" aria-labelledby="xt-title">
-        <span className="xt-draft">Draft placeholder copy</span>
+        {catalogue.onSaleCount < catalogue.packages.length && <span className="xt-draft">Draft placeholder copy</span>}
         <h1 id="xt-title">Packages</h1>
         <p>Time, data and combined packages. Both registered devices share one balance.</p>
       </section>

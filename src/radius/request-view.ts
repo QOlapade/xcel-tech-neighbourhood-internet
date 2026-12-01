@@ -8,6 +8,8 @@ export type AcctStatus = "start" | "stop" | "interim" | "accounting_on" | "accou
 
 export interface RadiusRequestView {
   userName: string | null;
+  /** Plain User-Password (rlm_rest sends it decoded; the lab server decodes it with the secret). */
+  userPassword: string | null;
   /** Client MAC as reported by the NAS, normalised to aa:bb:cc:dd:ee:ff (null if absent / invalid). */
   callingStationMac: string | null;
   callingStationRaw: string | null;
@@ -60,10 +62,11 @@ function causeFrom(v: string | number | undefined | null): string | null {
   return String(v);
 }
 
-export function viewFromPacket(p: RadiusPacket): RadiusRequestView {
+export function viewFromPacket(p: RadiusPacket, userPassword: string | null = null): RadiusRequestView {
   const callingRaw = getString(p, "Calling-Station-Id") ?? null;
   return {
     userName: getString(p, "User-Name") ?? null,
+    userPassword,
     callingStationMac: mac(callingRaw),
     callingStationRaw: callingRaw,
     calledStationId: getString(p, "Called-Station-Id") ?? null,
@@ -119,6 +122,7 @@ export function viewFromRestJson(body: unknown): RadiusRequestView {
   const callingRaw = str("Calling-Station-Id");
   return {
     userName: str("User-Name"),
+    userPassword: str("User-Password"),
     callingStationMac: mac(callingRaw),
     callingStationRaw: callingRaw,
     calledStationId: str("Called-Station-Id"),

@@ -10,6 +10,10 @@
 // P2-DEV-14 / P2-DEV-15 must close together with D5 (MAC randomisation). See
 // docs/OMADA-RADIUS-INTEGRATION.md.
 //
+// Live (RADIUS_MODE=omada_live, requirePortalToken): the Access-Request must also carry a valid
+// one-time portal login (User-Name + User-Password minted by /portal, 0013) whose device MAC
+// equals Calling-Station-Id. A known or spoofed MAC alone is never enough.
+//
 // Refused (Access-Reject + Reply-Message): no / invalid Calling-Station-Id, unknown device,
 // removed or replaced device, suspended or closed customer, trial exhausted, payment
 // required, nothing left to spend. Accepted: Session-Timeout, Acct-Interim-Interval and the
@@ -22,10 +26,12 @@ import { evaluateExpiries, loadLifecyclePhase } from "../engine/engine.ts";
 import { resolveEngineOptions, type EngineOptions } from "../engine/options.ts";
 import { computeAccessLimits, limitAttributes, limitRestReply, type AccessLimits } from "./limits.ts";
 import { attr, type RawAttribute } from "./packet.ts";
+import { checkPortalLogin } from "./portal-token.ts";
 import type { RadiusRequestView } from "./request-view.ts";
 
 export type RejectReason =
   | "missing_calling_station_id"
+  | "invalid_portal_login"
   | "unknown_device"
   | "device_removed"
   | "username_mismatch"
@@ -38,6 +44,7 @@ export type RejectReason =
 /** Customer-facing Reply-Message text — DRAFT / PLACEHOLDER copy until Bola's portal copy is signed off. */
 export const REPLY_MESSAGES: Readonly<Record<RejectReason, string>> = {
   missing_calling_station_id: "Device not recognised. Please open the Xcel Tech portal to sign in.",
+  invalid_portal_login: "Your sign-in has expired. Please sign in again on the Xcel Tech portal.",
   unknown_device: "Device not registered. Please register this device on the Xcel Tech portal.",
   device_removed: "This device was removed from your account. Please register it again on the Xcel Tech portal.",
   username_mismatch: "Device not recognised. Please open the Xcel Tech portal to sign in.",
@@ -71,11 +78,13 @@ export class RadiusAuthorizer {
   private readonly db: Db;
   private readonly interimIntervalSeconds: number;
   private readonly engineOptions: EngineOptions | undefined;
+  private readonly requirePortalToken: boolean;
 
-  constructor(opts: { db: Db; interimIntervalSeconds: number; engineOptions?: EngineOptions }) {
+  constructor(opts: { db: Db; interimIntervalSeconds: number; engineOptions?: EngineOptions; requirePortalToken?: boolean }) {
     this.db = opts.db;
     this.interimIntervalSeconds = opts.interimIntervalSeconds;
     this.engineOptions = opts.engineOptions;
+    this.requirePortalToken = opts.requirePortalToken === true;
   }
 
   async authorize(view: RadiusRequestView, via: "udp" | "rest_bridge"): Promise<AuthorizeDecision> {
@@ -98,13 +107,27 @@ export class RadiusAuthorizer {
     };
 
     if (!view.callingStationMac) return reject("missing_calling_station_id", null, null);
+    if (this.requirePortalToken) {
+      const t = await checkPortalLogin(this.db, {
+        username: view.userName, password: view.userPassword, callingStationMac: view.callingStationMac, now,
+      });
+      if (!t.ok) {
+        const [d] = await this.db.query<RegisteredDevice>(
+          "SELECT * FROM registered_devices WHERE mac_address = $1 AND status = 'active'", [view.callingStationMac]);
+        await writeAudit(this.db, {
+          actor_type: "radius", action: "radius.portal_login_refused", entity_type: "registered_devices", entity_id: d?.id ?? null,
+          after_state: { ...request, token_check: t.reason },
+        });
+        return reject("invalid_portal_login", d?.customer_id ?? null, d?.id ?? null);
+      }
+    }
     const devices = await this.db.query<RegisteredDevice>(
       `SELECT * FROM registered_devices WHERE mac_address = $1 ORDER BY (status = 'active') DESC, registered_at DESC`,
       [view.callingStationMac]);
     const device = devices[0];
     if (!device) return reject("unknown_device", null, null);
     if (device.status !== "active") return reject("device_removed", device.customer_id, device.id);
-    if (view.userName) {
+    if (view.userName && !this.requirePortalToken) {
       const [ru] = await this.db.query<RadiusUser>("SELECT * FROM radius_users WHERE username = $1", [view.userName]);
       if (ru && ru.device_id !== device.id) return reject("username_mismatch", device.customer_id, device.id);
     }

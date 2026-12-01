@@ -105,6 +105,10 @@ These replace phone + OTP sign-up and hold payments open until Paystack approves
 
 > **Trial abuse.** E-mail addresses are free, but a new account cannot reuse a device that another account has already registered, so it cannot take a second free trial on that device. Phones use private (randomised) Wi-Fi MAC addresses: the address is fixed per network unless the user resets it or turns on rotating addresses, so a determined person can still show up with a "new" device. Watch the attempts list.
 
+## Going live on Omada (external portal + RADIUS)
+
+`RADIUS_MODE=omada_live` + `OMADA_PORTAL_AUTH_URL` connect the app to the real Omada controller: guests on the hotspot SSID are redirected to `/portal`, sign in, tap **Connect to the internet**, and the app registers that phone and hands the controller a one-time login that FreeRADIUS checks with the app (token + device MAC + balance). Customers can remove one of their own devices on `/portal` to make room for a new one. Full setup (FreeRADIUS installer, Omada settings, DNS / Caddy, first test): **[`docs/OMADA-LIVE-SETUP.md`](docs/OMADA-LIVE-SETUP.md)**. Tests: `tests/omada-live.test.ts`.
+
 ## Running on your server behind Caddy
 
 1. Install Node 22.18+, clone to `/opt/xcel/app`, then `npm ci && npm run build` (see Setup).

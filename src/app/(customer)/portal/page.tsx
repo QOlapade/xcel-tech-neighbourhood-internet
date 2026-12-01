@@ -1,7 +1,7 @@
 "use client";
 // Customer portal: welcome -> sign up / sign in (e-mail + password) -> devices + trial eligibility.
 // Brand header, dev banner, nav and footer come from the shared (customer) layout (P2-DEV-04).
-// Local development only. Copy marked [Draft placeholder copy] waits for Bola's sign-off.
+// Copy marked [Draft placeholder copy] (shown in development only) waits for Bola's sign-off.
 // No internet access is authorised by anything on this page.
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 
@@ -35,6 +35,7 @@ const EVENT_LABELS: Record<string, string> = {
 };
 
 function Draft() {
+  if (process.env.NODE_ENV === "production") return null;
   return <span className="xt-draft">Draft placeholder copy</span>;
 }
 
@@ -65,6 +66,58 @@ export default function PortalPage() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [deviceNotice, setDeviceNotice] = useState<Notice>(null);
+  // Set when Omada sent the guest here from the Xcel Tech Wi-Fi (clientMac, apMac, ...).
+  const [omada, setOmada] = useState<Record<string, string> | null>(null);
+  const [connectNotice, setConnectNotice] = useState<Notice>(null);
+  const manualDevices = !omada && process.env.NODE_ENV !== "production";
+
+  useEffect(() => {
+    try {
+      const q = new URLSearchParams(window.location.search);
+      if (q.get("clientMac")) {
+        const ctx = Object.fromEntries(q.entries());
+        sessionStorage.setItem("xt_omada", JSON.stringify(ctx));
+        setOmada(ctx);
+        window.history.replaceState(null, "", window.location.pathname);
+      } else {
+        const saved = sessionStorage.getItem("xt_omada");
+        if (saved) setOmada(JSON.parse(saved));
+      }
+    } catch { /* storage unavailable: connect needs the redirect again */ }
+  }, []);
+
+  async function connect() {
+    if (!omada) return;
+    setBusy(true); setConnectNotice(null);
+    const { body } = await call("/api/portal/connect", { method: "POST", body: JSON.stringify({ omada }) });
+    if (body.state) setState(body.state as PortalState);
+    if (!body.ok) {
+      setBusy(false);
+      setConnectNotice({ kind: "error", title: body.error === "no_allowance" ? "Nothing left to use" : "Could not connect", text: body.message });
+      return;
+    }
+    // Hand the one-time login to the Omada controller (it checks it with RADIUS, then lets you online).
+    const form = document.createElement("form");
+    form.method = "POST";
+    form.action = body.authUrl;
+    for (const [k, v] of Object.entries(body.fields as Record<string, string>)) {
+      const input = document.createElement("input");
+      input.type = "hidden"; input.name = k; input.value = v;
+      form.appendChild(input);
+    }
+    document.body.appendChild(form);
+    try { sessionStorage.removeItem("xt_omada"); } catch { /* ignore */ }
+    form.submit();
+  }
+
+  async function removeDevice(id: string, name: string) {
+    if (!window.confirm(`Remove ${name} from your account? You can add another device in its place.`)) return;
+    setBusy(true);
+    const { body } = await call(`/api/portal/devices/${id}`, { method: "DELETE" });
+    setBusy(false);
+    if (body.ok) { setState(body as PortalState); setConnectNotice(null); setDeviceNotice({ kind: "ok", title: "Device removed", text: name }); }
+    else setDeviceNotice({ kind: "error", title: "Could not remove the device", text: body.message });
+  }
 
   const load = useCallback(async () => {
     const { body } = await call("/api/portal/status");
@@ -78,8 +131,8 @@ export default function PortalPage() {
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    if (step === "account" && !mac) setMac(testMac());
-  }, [step, mac]);
+    if (step === "account" && !mac && manualDevices) setMac(testMac());
+  }, [step, mac, manualDevices]);
 
   async function submitAuth(e: FormEvent) {
     e.preventDefault();
@@ -210,6 +263,18 @@ export default function PortalPage() {
             {notice && <Alert notice={notice} />}
           </div>
 
+          {omada && (
+            <section className="xt-card" aria-labelledby="xt-connect-h" data-testid="connect-card">
+              <h2 id="xt-connect-h">Connect this device</h2>
+              <p>You are on the Xcel Tech Wi-Fi{omada.ssidName ? ` (${omada.ssidName})` : ""}. Tap below to go online with your account.</p>
+              <button type="button" className="xt-btn" onClick={() => void connect()} disabled={busy}>
+                {busy ? "Connecting…" : "Connect to the internet"}
+              </button>
+              {connectNotice && <Alert notice={connectNotice} />}
+              {connectNotice && <p className="xt-hint"><a href="/packages">Buy a package</a></p>}
+            </section>
+          )}
+
           <section className="xt-card xt-trial" aria-labelledby="xt-trial-h">
             <div className="xt-kicker">Free trial</div>
             <h2 id="xt-trial-h">{state.trial.headline}</h2>
@@ -217,10 +282,7 @@ export default function PortalPage() {
               <div className="xt-trial-minutes">{state.trial.trialMinutesRemaining}<small>minutes</small></div>
             )}
             <p style={{ marginTop: 10 }}>{state.trial.detail} <Draft /></p>
-            <div className="xt-note">
-              Status: <code>{state.trial.status}</code>. Development build: no internet access is
-              switched on yet, so the trial clock has not started.
-            </div>
+            <div className="xt-note">The clock only runs while one of your devices is online.</div>
           </section>
 
           <section className="xt-card" aria-labelledby="xt-dev-h">
@@ -239,11 +301,19 @@ export default function PortalPage() {
                       <strong>{d ? d.label ?? `Device ${d.slot}` : "Empty slot"}</strong>
                       <span>{d ? d.macAddress : "Not registered"}</span>
                     </span>
+                    {d && (
+                      <button type="button" className="xt-link" disabled={busy}
+                        onClick={() => void removeDevice(d.id, d.label ?? `Device ${d.slot}`)}>Remove</button>
+                    )}
                   </li>
                 );
               })}
             </ul>
 
+            {!manualDevices && !omada && (
+              <p className="xt-hint">To add a device, join the Xcel Tech Wi-Fi on it and sign in. It is added when you tap Connect.</p>
+            )}
+            {manualDevices && !full && (
             <form onSubmit={addDevice} noValidate>
               <label className="xt-label" htmlFor="xt-label">Device name (optional)</label>
               <input id="xt-label" className="xt-input" style={{ fontSize: 16 }} maxLength={40}
@@ -262,6 +332,7 @@ export default function PortalPage() {
                 {busy ? "Adding…" : `Add device ${Math.min(state.devicesRegistered + 1, state.maxDevices + 1)}`}
               </button>
             </form>
+            )}
             {deviceNotice && <Alert notice={deviceNotice} />}
           </section>
 
