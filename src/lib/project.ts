@@ -18,7 +18,7 @@ export const version11Modules = {
   Payments: ["payment_transactions", "payment_webhooks", "bank_transfer_confirmations"],
   Billing: ["entitlements", "entitlement_ledger"],
   Trials: ["trial_cycles", "trial_history"],
-  Authentication: ["radius_users", "radius_sessions"],
+  Authentication: ["radius_users", "radius_sessions", "portal_login_tokens"],
   Network: ["access_points", "network_events"],
   Monitoring: ["usage_records", "service_health"],
   Administration: ["admin_users", "audit_logs"],

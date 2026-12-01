@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { devFixturesEnabled } from "@/customer/dev-fixtures.ts";
 import { CustomerNav } from "./customer-nav";
 import "./portal.css";
 
@@ -7,8 +8,8 @@ import "./portal.css";
 // local-development banner and the customer navigation. /, /admin keep the neutral
 // placeholder chrome in src/app/(placeholder)/.
 export const metadata: Metadata = {
-  title: { default: "Xcel Tech Wi-Fi (local development)", template: "%s · Xcel Tech Wi-Fi (local development)" },
-  description: "Xcel Tech Neighbourhood Internet customer portal. Private local development build, not a public service.",
+  title: { default: "Xcel Tech Wi-Fi", template: "%s · Xcel Tech Wi-Fi" },
+  description: "Xcel Tech Neighbourhood Internet — sign in, buy a package and get online.",
   robots: { index: false, follow: false },
   icons: {
     icon: [
@@ -22,11 +23,15 @@ export const metadata: Metadata = {
 export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#6E1A28" };
 
 export default function CustomerLayout({ children }: { children: React.ReactNode }) {
+  // The development banner only shows in local development / fixture builds (DEV_FIXTURE_VIEWER).
+  const dev = devFixturesEnabled();
   return (
     <div className="xt">
-      <div className="xt-devbar">
-        <strong>LOCAL DEVELOPMENT BUILD</strong> · No SMS is sent · No payments are taken · No internet access is switched on
-      </div>
+      {dev && (
+        <div className="xt-devbar">
+          <strong>LOCAL DEVELOPMENT BUILD</strong> · No SMS is sent · Test data shown
+        </div>
+      )}
       <header className="xt-header">
         <div className="xt-header-inner">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -39,7 +44,7 @@ export default function CustomerLayout({ children }: { children: React.ReactNode
       <main className="xt-main">{children}</main>
       <footer className="xt-footer">
         <p>Xcel Tech, owned and run by Excel Palace Global Concept.</p>
-        <p>Private local development build · not a public service</p>
+        {dev && <p>Local development build</p>}
       </footer>
     </div>
   );

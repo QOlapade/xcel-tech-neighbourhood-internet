@@ -38,7 +38,7 @@ export function guardBridge(request: Request, env: Record<string, string | undef
     if (err instanceof RadiusConfigError) return json(503, { ok: false, code: "radius_bridge_unavailable" });
     throw err;
   }
-  if (cfg.mode !== "lab_udp") return json(503, { ok: false, code: "radius_disabled" });
+  if (cfg.mode === "disabled_stub") return json(503, { ok: false, code: "radius_disabled" });
   if (!cfg.bridgeToken) return json(503, { ok: false, code: "radius_bridge_not_configured" });
   const given = request.headers.get(BRIDGE_TOKEN_HEADER);
   if (!given || !timingSafeEqual(digest(given), digest(cfg.bridgeToken))) return json(401, { ok: false, code: "radius_bridge_unauthorized" });

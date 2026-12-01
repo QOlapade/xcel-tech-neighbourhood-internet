@@ -10,7 +10,11 @@
 // Nothing here authorises internet access, starts a trial, calls an SMS provider, or
 // touches payments. Customer-facing messages are DRAFT PLACEHOLDER copy.
 import type { Db } from "../db/client.ts";
-import { MAX_ACTIVE_DEVICES, registerDevice } from "../db/devices.ts";
+import { MAX_ACTIVE_DEVICES, registerDevice, removeDevice } from "../db/devices.ts";
+import { evaluateExpiries } from "../engine/engine.ts";
+import { computeAccessLimits } from "../radius/limits.ts";
+import { mintPortalLogin } from "../radius/portal-token.ts";
+import { browserAuthFields, loadOmadaPortalConfig, parseOmadaContext, type OmadaPortalConfig } from "./omada.ts";
 import type { Customer, DeviceEvent, RegisteredDevice } from "../db/types.ts";
 import { OtpProviderNotConfigured, type OtpProvider } from "../otp/provider.ts";
 import { DEFAULT_OTP_POLICY, requestOtp, verifyOtp, type OtpPolicy } from "../otp/service.ts";
@@ -26,6 +30,8 @@ import { getCustomerTrialState } from "./trial-eligibility.ts";
 
 export interface PortalContext {
   db: Db;
+  /** Omada external-portal hand-off (default: from OMADA_PORTAL_AUTH_URL). */
+  omada?: () => OmadaPortalConfig;
   /** Returns the configured OTP provider or throws OtpProviderNotConfigured. */
   otpProvider: () => OtpProvider;
   sessionSecret: () => string;
@@ -324,4 +330,86 @@ export async function handleRegisterDevice(request: Request, ctx: PortalContext)
 // DELETE /api/portal/session  (sign out; used to restart the local walkthrough)
 export function handleSignOut(ctx: PortalContext): Response {
   return json(200, { ok: true }, { "set-cookie": clearSessionCookieHeader(ctx.secureCookies) });
+}
+
+// ---- Omada captive portal: connect this phone -------------------------------------------
+
+const DEVICE_LABEL_MAX = 40;
+
+/**
+ * POST /api/portal/connect  { omada: {clientMac, clientIp, apMac, ...as Omada sent them}, label? }
+ * Signed-in customer on the guest Wi-Fi. Registers the phone's MAC (two-device limit and
+ * one-account-per-device rules apply), checks there is something to spend, mints a one-time
+ * login for that device and returns the controller URL + hidden form fields to POST.
+ */
+export async function handleConnect(request: Request, ctx: PortalContext): Promise<Response> {
+  const customer = await sessionCustomer(request, ctx);
+  if (!customer) return fail(401, "not_signed_in", "Sign in first.");
+  const cfg = (ctx.omada ?? (() => loadOmadaPortalConfig()))();
+  if (!cfg.enabled || !cfg.authUrl) {
+    return fail(503, "omada_not_configured", "Connecting from this page is not switched on yet.");
+  }
+  const body = await readBody(request);
+  if (!body) return fail(400, "invalid_body", "Send JSON { \"omada\": { ... } }.");
+  const parsed = parseOmadaContext(body.omada);
+  if (!parsed.ok) return fail(400, "not_on_wifi", parsed.message);
+  const c = parsed.context;
+
+  // This phone: already one of the customer's devices, or register it now.
+  let [device] = await ctx.db.query<RegisteredDevice>(
+    "SELECT * FROM registered_devices WHERE customer_id = $1 AND mac_address = $2 AND status = 'active'", [customer.id, c.mac]);
+  let newlyRegistered = false;
+  if (!device) {
+    const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, DEVICE_LABEL_MAX)
+      : c.ssidName ? "Phone" : "Device";
+    const r = await registerDevice(ctx.db, { customerId: customer.id, macAddress: c.mac, label });
+    if (!r.ok) {
+      const state = await portalState(ctx.db, customer);
+      switch (r.reason) {
+        case "device_limit_reached":
+          return fail(409, "device_limit_reached",
+            `Your account already has ${MAX_ACTIVE_DEVICES} devices. Remove one below to use this one instead.`, { state });
+        case "mac_bound_to_other_account":
+          return fail(409, "mac_bound_to_other_account",
+            "This device is already linked to another Xcel Tech account. Each device can only ever be used with one account. If you bought or were given this device, contact Xcel Tech to move it to your account.",
+            { state });
+        case "mac_already_registered":
+          return fail(409, "mac_already_registered", "This device is already registered on another account.", { state });
+        case "phone_not_verified":
+          return fail(403, "not_signed_in", "Sign in first.", { state });
+      }
+    }
+    device = r.device;
+    newlyRegistered = true;
+  }
+
+  const now = new Date();
+  await evaluateExpiries(ctx.db, now, { customerId: customer.id });
+  const limits = await computeAccessLimits(ctx.db, customer.id, now, 60);
+  if (!limits) {
+    return fail(402, "no_allowance",
+      "You have no time or data left. Buy a package, and connect again once it is confirmed.",
+      { state: await portalState(ctx.db, customer), newlyRegistered });
+  }
+
+  const login = await mintPortalLogin(ctx.db, {
+    customerId: customer.id, deviceId: device.id, clientIp: c.clientIp, apMac: c.apMac ? c.apMac.replace(/-/g, ":") : null,
+    ssidName: c.ssidName, now,
+  });
+  return json(200, {
+    ok: true, newlyRegistered, deviceId: device.id, basis: limits.basis,
+    authUrl: cfg.authUrl, method: "POST", fields: browserAuthFields(c, login), expiresAt: login.expiresAt.toISOString(),
+  });
+}
+
+// DELETE /api/portal/devices/:id  (signed in; a customer frees one of their own device slots)
+export async function handleRemoveOwnDevice(request: Request, ctx: PortalContext, deviceId: string): Promise<Response> {
+  const customer = await sessionCustomer(request, ctx);
+  if (!customer) return fail(401, "not_signed_in", "Sign in first.");
+  if (!/^[0-9a-f-]{36}$/i.test(deviceId)) return fail(404, "device_not_found", "Device not found.");
+  const [d] = await ctx.db.query<RegisteredDevice>(
+    "SELECT * FROM registered_devices WHERE id = $1 AND customer_id = $2 AND status = 'active'", [deviceId, customer.id]);
+  if (!d) return fail(404, "device_not_found", "Device not found.");
+  await removeDevice(ctx.db, { deviceId: d.id, reason: "removed by the customer on /portal" });
+  return json(200, { ok: true, ...(await portalState(ctx.db, customer)) });
 }

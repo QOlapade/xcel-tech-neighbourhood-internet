@@ -113,8 +113,9 @@ export class RadiusLabServer {
     const { key, reply: hit } = this.cached(rinfo, p);
     if (hit) { this.auth?.send(hit, rinfo.port, rinfo.address); return; }
     const pw = p.attributes.find((a) => a.type === 2 && !a.vendor);
-    if (pw) decryptUserPassword(pw.value, this.o.sharedSecret, p.authenticator); // decoded; credential method is undecided (see authorizer.ts)
-    const decision = await this.o.authorizer.authorize(viewFromPacket(p), "udp");
+    let password: string | null = null;
+    if (pw) password = decryptUserPassword(pw.value, this.o.sharedSecret, p.authenticator);
+    const decision = await this.o.authorizer.authorize(viewFromPacket(p, password), "udp");
     const reply = encodeResponse(decision.decision === "accept" ? RadiusCode.AccessAccept : RadiusCode.AccessReject,
       p, decision.replyAttributes, this.o.sharedSecret, { messageAuthenticator: true });
     this.cache.set(key, { reply, at: Date.now() });

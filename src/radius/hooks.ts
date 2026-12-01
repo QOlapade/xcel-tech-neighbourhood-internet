@@ -86,7 +86,9 @@ export class LabAccessHook implements AccessAuthorisationHook {
 }
 
 export function dynAuthClientFor(cfg: RadiusConfig): DynAuthClient {
-  return new DynAuthClient({ target: { host: cfg.coaHost, port: cfg.coaPort, secret: cfg.coaSecret! } });
+  return new DynAuthClient({
+    target: { host: cfg.coaHost, port: cfg.coaPort, secret: cfg.coaSecret! }, allowPrivateLan: cfg.mode === "omada_live",
+  });
 }
 
 function safeConfig(env: Record<string, string | undefined>): RadiusConfig | null {
@@ -101,16 +103,16 @@ function safeConfig(env: Record<string, string | undefined>): RadiusConfig | nul
   }
 }
 
-/** RADIUS_MODE=lab_udp -> LabDisconnectHook; otherwise (default) the P2-DEV-07 zero-network stub. */
+/** RADIUS_MODE=lab_udp | omada_live -> RFC 5176 Disconnect to the configured NAS; otherwise (default) the zero-network stub. */
 export function createDisconnectHook(db: Db, env: Record<string, string | undefined> = process.env): DisconnectHook {
   const cfg = safeConfig(env);
-  return cfg?.mode === "lab_udp" ? new LabDisconnectHook({ db, sender: dynAuthClientFor(cfg) }) : new StubDisconnectHook();
+  return cfg && cfg.mode !== "disabled_stub" ? new LabDisconnectHook({ db, sender: dynAuthClientFor(cfg) }) : new StubDisconnectHook();
 }
 
-/** RADIUS_MODE=lab_udp -> LabAccessHook; otherwise (default) the P2-DEV-06 logged no-op. */
+/** RADIUS_MODE=lab_udp | omada_live -> CoA / ready-for-auth; otherwise (default) the P2-DEV-06 logged no-op. */
 export function createAccessHook(db: Db, env: Record<string, string | undefined> = process.env): AccessAuthorisationHook {
   const cfg = safeConfig(env);
-  return cfg?.mode === "lab_udp"
+  return cfg && cfg.mode !== "disabled_stub"
     ? new LabAccessHook({ db, sender: dynAuthClientFor(cfg), interimIntervalSeconds: cfg.interimIntervalSeconds })
     : new NoopLoggedAccessHook(db);
 }
