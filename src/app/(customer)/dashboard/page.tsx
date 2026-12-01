@@ -6,6 +6,7 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { devFixturesEnabled } from "@/customer/dev-fixtures.ts";
+import { MinutesLeft } from "./countdown.tsx";
 import { getCustomerContext } from "@/customer/context.ts";
 import type { DashboardView } from "@/customer/dashboard.ts";
 import { FIXTURE_ACCOUNTS, FIXTURE_KEYS } from "@/customer/fixtures.ts";
@@ -60,8 +61,7 @@ function Dashboard({ view }: { view: DashboardView }) {
       <div className="xt-stats">
         <div className="xt-stat" data-zero={exhausted}>
           <span>Minutes left</span>
-          <b data-testid="remaining-minutes">{view.remainingMinutes === null ? "—" : `${view.remainingMinutes} min`}</b>
-          <small>{view.remainingMinutesLabel}</small>
+          <MinutesLeft seconds={view.remainingSeconds} online={view.online} label={view.remainingMinutesLabel} />
         </div>
         <div className="xt-stat" data-zero={view.remainingDataMb === 0}>
           <span>Data left</span>
