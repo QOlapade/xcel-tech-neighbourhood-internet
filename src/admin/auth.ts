@@ -23,6 +23,7 @@ import { DUMMY_PASSWORD_HASH, hashAdminPassword, MIN_ADMIN_PASSWORD_LENGTH, veri
 import {
   ADMIN_SESSION_COOKIE, adminCookieHeader, clearAdminCookieHeader, createAdminSessionToken, readAdminSessionToken,
 } from "./session.ts";
+import type { AccessAuthorisationHook } from "../payments/access-hook.ts";
 import { can, type AdminPermission, type AdminSession, type AdminUser } from "./types.ts";
 
 export interface AdminContext {
@@ -31,6 +32,8 @@ export interface AdminContext {
   secureCookies: boolean;
   mfaHook: AdminMfaHook;
   disconnectHook: DisconnectHook;
+  /** Called after an admin confirms a bank transfer (RADIUS CoA when wired; logged no-op by default). */
+  accessHook?: AccessAuthorisationHook;
   /** Local-development fixture data for the console (devFixturesEnabled() or ADMIN_LOCAL_DEV_SEED=1). */
   devSeed: boolean;
   /** Server clock for "today" (WAT) figures. Default: wall clock. */

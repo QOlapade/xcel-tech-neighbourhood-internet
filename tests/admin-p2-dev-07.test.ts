@@ -90,6 +90,9 @@ const PROTECTED: [string, Handler, string, string[], unknown?][] = [
   ["GET /api/admin/payments", H.handleListPayments, "GET", []],
   ["POST /api/admin/payments/:id/reconcile", H.handleReconcilePayment, "POST", [UUID0], { resolution: "note_only", note: "x" }],
   ["POST /api/admin/payments/:id/reverse", H.handleReversePayment, "POST", [UUID0], { reason: "x" }],
+  ["POST /api/admin/payments/:id/confirm-transfer", H.handleConfirmTransfer, "POST", [UUID0], { amountReceived: "1", note: "x" }],
+  ["POST /api/admin/payments/:id/reject-transfer", H.handleRejectTransfer, "POST", [UUID0], { note: "x" }],
+  ["POST /api/admin/customers/:id/reset-password", H.handleResetCustomerPassword, "POST", [UUID0], { reason: "x" }],
   ["GET /api/admin/settings/bandwidth", H.handleGetBandwidth, "GET", []],
   ["PUT /api/admin/settings/bandwidth", H.handlePutBandwidth, "PUT", [], {}],
   ["GET /api/admin/reports/usage", H.handleUsageReport, "GET", []],
@@ -254,7 +257,7 @@ describe("P2-DEV-07 overview metrics come only from recorded rows", () => {
     assert.equal(o.devices.registeredActive, 0);
     assert.equal(o.devices.connectedNow, 0);
     assert.equal(o.dataConsumed.total.bytes, 0);
-    assert.equal(o.revenue.label, "TEST / FIXTURE PAYMENTS ONLY — LIVE PAYMENTS CLOSED");
+    assert.equal(o.revenue.label, "CONFIRMED BANK TRANSFERS + TEST PAYMENTS — CARD PAYMENTS (PAYSTACK) CLOSED");
     assert.equal(o.revenue.livePaymentsEnabled, false);
   });
 
@@ -364,7 +367,9 @@ describe("P2-DEV-07 package management", () => {
     assert.ok(!catalogue.packages.some((p) => p.code === "DRAFT-WEEKLY"), "retired packages are hidden from /packages");
   });
 
-  it("refuses tariff approval, sellable flags, fixture pricing and malformed packages", async () => {
+  it("refuses tariff approval, sellable flags, fixture pricing and malformed packages (non-owner admin)", async () => {
+    await createAdminUser(h.db, { email: "staff@xceltech.test", password: ADMIN_PASSWORD, displayName: "Staff", role: "admin" });
+    const cookie = (await login(h, "staff@xceltech.test")).cookie;
     const [fixture] = await h.db.query<Package>("SELECT * FROM packages WHERE code = 'FIXTURE-STARTER'");
     const cases: [Handler, unknown, string[], number, string][] = [
       [H.handleCreatePackage, { code: "LIVE-1", name: "x", packageType: "time", timeAllowanceSeconds: 60, validitySeconds: 60, approvalStatus: "approved" }, [], 403, "tariff_approval_gate_closed"],
@@ -384,8 +389,35 @@ describe("P2-DEV-07 package management", () => {
     const [after] = await h.db.query<Package>("SELECT * FROM packages WHERE id = $1", [fixture.id]);
     assert.deepEqual([after.price_minor, after.approval_status, after.is_sellable], [null, "fixture", false]);
     const list = await call(h, H.handleListPackages, "/x", "GET", undefined, cookie);
-    assert.equal(list.body.checkoutOpen, false);
-    assert.ok(list.body.packages.filter((p: any) => p.isIllustrativeFixture).every((p: any) => p.priceSource === "ILLUSTRATIVE FIXTURE" && !p.isSellable));
+    assert.ok(list.body.packages.filter((p: any) => p.isIllustrativeFixture).every((p: any) => p.priceSource === "ILLUSTRATIVE FIXTURE" && !p.isSellable && !p.checkoutOpen));
+  });
+
+  it("lets the OWNER approve a priced package and put it on sale; nobody can sell an unpriced or fixture package", async () => {
+    const created = await call(h, H.handleCreatePackage, "/x", "POST",
+      { code: "WEEK-1", name: "Weekly", packageType: "time", timeAllowanceSeconds: 7 * 3600, validitySeconds: 7 * 86400, priceMinor: 150000,
+        approvalStatus: "approved", isSellable: "true" }, cookie);
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    assert.equal(created.body.package.isSellable, true);
+    assert.equal(created.body.package.checkoutOpen, true);
+    assert.equal(created.body.package.priceSource, "APPROVED");
+    const unpriced = await call(h, H.handleCreatePackage, "/x", "POST",
+      { code: "WEEK-2", name: "x", packageType: "time", timeAllowanceSeconds: 60, validitySeconds: 60, approvalStatus: "approved", isSellable: true }, cookie);
+    assert.equal(unpriced.status, 400);
+    assert.equal(unpriced.body.error, "price_required");
+    const [fixture] = await h.db.query<Package>("SELECT * FROM packages WHERE code = 'FIXTURE-STARTER'");
+    const fx = await call(h, H.handleUpdatePackage, "/x", "PATCH", { approvalStatus: "approved", isSellable: true }, cookie, fixture.id);
+    assert.equal(fx.status, 403);
+    // retiring takes it off sale
+    const retired = await call(h, H.handleUpdatePackage, "/x", "PATCH", { approvalStatus: "retired" }, cookie, created.body.package.id);
+    assert.equal(retired.body.package.isSellable, false);
+    // a non-owner cannot touch an approved package
+    const again = await call(h, H.handleUpdatePackage, "/x", "PATCH", { approvalStatus: "approved", isSellable: true }, cookie, created.body.package.id);
+    assert.equal(again.body.package.isSellable, true);
+    await createAdminUser(h.db, { email: "staff2@xceltech.test", password: ADMIN_PASSWORD, displayName: "Staff", role: "admin" });
+    const staff = (await login(h, "staff2@xceltech.test")).cookie;
+    const denied = await call(h, H.handleUpdatePackage, "/x", "PATCH", { priceMinor: 100 }, staff, created.body.package.id);
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, "tariff_approval_gate_closed");
   });
 });
 
@@ -490,7 +522,7 @@ describe("P2-DEV-07 payment reconciliation and reversal", () => {
     assert.deepEqual(row.flags, ["payment.amount_mismatch"]);
     assert.equal(row.openFlags, 1);
     assert.equal(list.body.flags[0].action, "payment.amount_mismatch");
-    assert.equal(list.body.label, "TEST / FIXTURE PAYMENTS ONLY — LIVE PAYMENTS CLOSED");
+    assert.equal(list.body.label, "CONFIRMED BANK TRANSFERS + TEST PAYMENTS — CARD PAYMENTS (PAYSTACK) CLOSED");
 
     const before = (await h.db.query("SELECT * FROM payment_transactions WHERE id = $1", [payment.id]))[0];
     assert.equal((await call(h, H.handleReconcilePayment, "/x", "POST", { resolution: "bogus", note: "x" }, cookie, payment.id)).status, 400);

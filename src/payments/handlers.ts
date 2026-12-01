@@ -8,17 +8,25 @@
 //   POST /api/payments/webhook      raw body + x-paystack-signature. Bad/missing signature -> 401.
 //   GET  /api/payments/callback     browser return (?reference= or Paystack's ?trxref=). READ-ONLY.
 //   GET  /api/payments/:reference   signed-in owner's status lookup. READ-ONLY.
+//   GET  /api/payments/bank-transfer  signed-in: bank details (if configured) + own transfers.
+//   POST /api/payments/bank-transfer  signed-in; body { packageId, payerName?, note? } ONLY.
+//                                   Opens a pending transfer an admin confirms in /admin.
 import type { Customer } from "../db/types.ts";
 import { getCookie, readSessionToken, SESSION_COOKIE } from "../portal/session.ts";
 import { FORBIDDEN_CALLER_PRICE_KEYS, type PaymentService } from "./service.ts";
 import { isPaymentError, PaymentError, type PaymentErrorCode } from "./errors.ts";
 import type { Db } from "../db/client.ts";
+import {
+  BankTransferError, createBankTransfer, listCustomerTransfers, loadBankTransferConfig, type BankTransferConfig,
+} from "./bank-transfer.ts";
 
 export interface PaymentContext {
   db: Db;
   /** Throws PaymentError (e.g. live_payments_closed) when the configuration is refused. */
   paymentService: () => PaymentService;
   sessionSecret: () => string;
+  /** Bank details for manual transfers (default: from BANK_TRANSFER_* env). */
+  bankTransfer?: () => BankTransferConfig;
 }
 
 function json(status: number, body: unknown): Response {
@@ -49,11 +57,11 @@ async function signedInCustomer(request: Request, ctx: PaymentContext): Promise<
   }
   if (!id) return null;
   const [c] = await ctx.db.query<Customer>(
-    "SELECT id FROM customers WHERE id = $1 AND account_status = 'active' AND phone_verified_at IS NOT NULL", [id]);
+    "SELECT id FROM customers WHERE id = $1 AND account_status = 'active' AND identity_verified_at IS NOT NULL", [id]);
   return c?.id ?? null;
 }
 
-const signedOut = () => json(401, { ok: false, error: "signed_out", message: "Verify your number on /portal first." });
+const signedOut = () => json(401, { ok: false, error: "signed_out", message: "Sign in on /portal first." });
 
 export async function handleInitializePayment(request: Request, ctx: PaymentContext): Promise<Response> {
   const customerId = await signedInCustomer(request, ctx);
@@ -116,5 +124,52 @@ export async function handlePaymentStatus(request: Request, ctx: PaymentContext,
     return json(200, await ctx.paymentService().getPaymentStatus({ reference, customerId }));
   } catch (err) {
     return errorResponse(err);
+  }
+}
+
+// ---- manual bank transfer ----------------------------------------------------------------
+
+const bankConfig = (ctx: PaymentContext) => (ctx.bankTransfer ?? (() => loadBankTransferConfig()))();
+
+function bankDetails(cfg: BankTransferConfig) {
+  return cfg.enabled
+    ? { enabled: true, bankName: cfg.bankName, accountNumber: cfg.accountNumber, accountName: cfg.accountName,
+        instructions: cfg.instructions }
+    : { enabled: false };
+}
+
+export async function handleListBankTransfers(request: Request, ctx: PaymentContext): Promise<Response> {
+  const customerId = await signedInCustomer(request, ctx);
+  if (!customerId) return signedOut();
+  return json(200, { ok: true, bank: bankDetails(bankConfig(ctx)), transfers: await listCustomerTransfers(ctx.db, customerId) });
+}
+
+export async function handleCreateBankTransfer(request: Request, ctx: PaymentContext): Promise<Response> {
+  const customerId = await signedInCustomer(request, ctx);
+  if (!customerId) return signedOut();
+  const cfg = bankConfig(ctx);
+  if (!cfg.enabled) {
+    return json(503, { ok: false, error: "bank_transfer_not_configured", message: "Payment by bank transfer is not available yet." });
+  }
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("not an object");
+  } catch {
+    return json(400, { ok: false, error: "invalid_body", message: "Send JSON { \"packageId\": \"...\" }." });
+  }
+  const forbidden = FORBIDDEN_CALLER_PRICE_KEYS.filter((k) => k in body);
+  if (forbidden.length) {
+    return json(400, { ok: false, error: "caller_amount_rejected", message: "The amount comes from the package; do not send one." });
+  }
+  if (typeof body.packageId !== "string" || !/^[0-9a-f-]{36}$/i.test(body.packageId)) {
+    return json(400, { ok: false, error: "invalid_body", message: "packageId is required." });
+  }
+  try {
+    const transfer = await createBankTransfer(ctx.db, { customerId, packageId: body.packageId, payerName: body.payerName, note: body.note });
+    return json(201, { ok: true, transfer, bank: bankDetails(cfg) });
+  } catch (err) {
+    if (err instanceof BankTransferError) return json(err.status, { ok: false, error: err.code, message: err.message });
+    throw err;
   }
 }

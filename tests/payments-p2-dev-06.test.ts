@@ -543,7 +543,7 @@ describe("P2-DEV-06 secrets stay on the server", () => {
     for (const file of walk("src").filter((f) => /\.(ts|tsx)$/.test(f))) {
       const src = readFileSync(file, "utf8");
       if (/^\s*["']use client["']/m.test(src)) {
-        assert.doesNotMatch(src, /payments\//, `${file} is a client component importing src/payments`);
+        assert.doesNotMatch(src, /(from|import)\s*\(?\s*["'][^"']*\/payments\//, `${file} is a client component importing src/payments`);
       }
       assert.doesNotMatch(src, /NEXT_PUBLIC_[A-Z_]*(PAYSTACK|PAYMENT|SECRET)/, file);
     }

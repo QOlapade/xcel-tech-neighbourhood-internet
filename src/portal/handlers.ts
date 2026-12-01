@@ -3,6 +3,10 @@
 // route files under src/app/api/portal/ are one-liners and tests / the walkthrough script
 // exercise exactly the same code against a fresh database.
 //
+// Accounts are e-mail + password (POST /api/portal/signup, /api/portal/login). The phone
+// number is optional contact data. The legacy phone + OTP routes (register / verify-otp) are
+// only served when PHONE_OTP_ENABLED=1 (see phoneOtpEnabled()).
+//
 // Nothing here authorises internet access, starts a trial, calls an SMS provider, or
 // touches payments. Customer-facing messages are DRAFT PLACEHOLDER copy.
 import type { Db } from "../db/client.ts";
@@ -11,7 +15,10 @@ import type { Customer, DeviceEvent, RegisteredDevice } from "../db/types.ts";
 import { OtpProviderNotConfigured, type OtpProvider } from "../otp/provider.ts";
 import { DEFAULT_OTP_POLICY, requestOtp, verifyOtp, type OtpPolicy } from "../otp/service.ts";
 import { normalizeMac } from "./mac.ts";
-import { formatPhone, normalizePhone } from "./phone.ts";
+import { writeAudit } from "../db/common.ts";
+import { pgError } from "../db/client.ts";
+import { checkNewPassword, hashCustomerPassword, normalizeEmail, verifyCustomerPassword } from "./password.ts";
+import { accountLabel, formatPhone, normalizePhone } from "./phone.ts";
 import {
   clearSessionCookieHeader, createSessionToken, getCookie, readSessionToken, SESSION_COOKIE, sessionCookieHeader,
 } from "./session.ts";
@@ -51,7 +58,7 @@ async function sessionCustomer(request: Request, ctx: PortalContext): Promise<Cu
   const id = readSessionToken(getCookie(request, SESSION_COOKIE), ctx.sessionSecret());
   if (!id) return null;
   const [customer] = await ctx.db.query<Customer>(
-    "SELECT * FROM customers WHERE id = $1 AND account_status = 'active' AND phone_verified_at IS NOT NULL", [id]);
+    "SELECT * FROM customers WHERE id = $1 AND account_status = 'active' AND identity_verified_at IS NOT NULL", [id]);
   return customer ?? null;
 }
 
@@ -65,8 +72,11 @@ export async function portalState(db: Db, customer: Customer) {
     authenticated: true as const,
     customer: {
       id: customer.id,
+      email: customer.email,
+      displayName: customer.display_name,
       phoneE164: customer.phone_e164,
-      phoneDisplay: formatPhone(customer.phone_e164),
+      /** Account label: the login e-mail, else the legacy phone number (name kept for compatibility). */
+      phoneDisplay: accountLabel(customer),
       phoneVerifiedAt: customer.phone_verified_at,
       accountStatus: customer.account_status,
     },
@@ -93,6 +103,126 @@ function otpProviderOrNull(ctx: PortalContext): { provider: OtpProvider } | { er
     throw err;
   }
 }
+
+// ---- e-mail + password accounts ----------------------------------------------------------
+
+export const CUSTOMER_LOGIN_FAILURE_LIMIT = 5;
+export const CUSTOMER_LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60;
+
+/** The legacy phone + OTP routes are off unless PHONE_OTP_ENABLED=1. */
+export function phoneOtpEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.PHONE_OTP_ENABLED === "1";
+}
+
+export function phoneOtpDisabledResponse(): Response {
+  return fail(410, "phone_otp_disabled", "Sign up with your e-mail address and a password instead.");
+}
+
+function cleanName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const name = raw.replace(/\s+/g, " ").trim().slice(0, 80);
+  return name || null;
+}
+
+// POST /api/portal/signup  { email, password, displayName?, phone? }
+export async function handleSignup(request: Request, ctx: PortalContext): Promise<Response> {
+  const body = await readBody(request);
+  if (!body) return fail(400, "invalid_body", "Send a JSON body like {\"email\": \"…\", \"password\": \"…\"}.");
+  const email = normalizeEmail(body.email);
+  if (!email.ok) return fail(400, email.reason, email.message);
+  const pw = checkNewPassword(body.password);
+  if (!pw.ok) return fail(400, pw.reason, pw.message);
+  let phoneE164: string | null = null;
+  if (typeof body.phone === "string" && body.phone.trim() !== "") {
+    const phone = normalizePhone(body.phone);
+    if (!phone.ok) return fail(400, phone.reason, phone.message);
+    phoneE164 = phone.e164;
+  }
+  const displayName = cleanName(body.displayName);
+
+  let customer: Customer;
+  try {
+    customer = await ctx.db.transaction(async (tx) => {
+      const [created] = await tx.query<Customer>(
+        `INSERT INTO customers (email, password_hash, password_set_at, phone_e164, display_name)
+         VALUES ($1, $2, now(), $3, $4) RETURNING *`,
+        [email.email, hashCustomerPassword(body.password as string), phoneE164, displayName]);
+      await writeAudit(tx, {
+        actor_type: "customer", action: "customer.signed_up", entity_type: "customers", entity_id: created.id,
+        after_state: { email: created.email, phone_given: phoneE164 !== null },
+      });
+      return created;
+    });
+  } catch (err) {
+    const e = pgError(err);
+    if (e.code === "23505" && e.constraint?.includes("email")) {
+      return fail(409, "email_taken", "An account with this e-mail already exists. Sign in instead.");
+    }
+    if (e.code === "23505" && e.constraint?.includes("phone")) {
+      return fail(409, "phone_taken", "That phone number is already on another account. Leave it blank or use another number.");
+    }
+    throw err;
+  }
+  const token = createSessionToken(customer.id, ctx.sessionSecret());
+  return json(201, { ok: true, newAccount: true, ...(await portalState(ctx.db, customer)) },
+    { "set-cookie": sessionCookieHeader(token, ctx.secureCookies) });
+}
+
+// POST /api/portal/login  { email, password }
+export async function handleLogin(request: Request, ctx: PortalContext): Promise<Response> {
+  const body = await readBody(request);
+  if (!body) return fail(400, "invalid_body", "Send a JSON body like {\"email\": \"…\", \"password\": \"…\"}.");
+  const email = normalizeEmail(body.email);
+  const password = typeof body.password === "string" ? body.password : "";
+  if (!email.ok || !password) return fail(401, "invalid_credentials", "Wrong e-mail or password.");
+
+  const [{ n: recentFailures }] = await ctx.db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM audit_logs
+      WHERE action = 'customer.login_failed' AND entity_type = 'customer_logins' AND entity_id = $1
+        AND occurred_at > now() - make_interval(secs => $2)`, [email.email, CUSTOMER_LOGIN_FAILURE_WINDOW_SECONDS]);
+  if (recentFailures >= CUSTOMER_LOGIN_FAILURE_LIMIT) {
+    return fail(429, "too_many_attempts", "Too many wrong attempts. Wait 15 minutes and try again.");
+  }
+
+  const [customer] = await ctx.db.query<Customer>("SELECT * FROM customers WHERE email = $1", [email.email]);
+  if (!verifyCustomerPassword(password, customer?.password_hash ?? null) || !customer) {
+    await writeAudit(ctx.db, {
+      actor_type: "customer", action: "customer.login_failed", entity_type: "customer_logins", entity_id: email.email,
+      after_state: { known_account: Boolean(customer) },
+    });
+    return fail(401, "invalid_credentials", "Wrong e-mail or password.");
+  }
+  if (customer.account_status !== "active") {
+    return fail(403, "account_unavailable", "This account is not active. Please contact support.");
+  }
+  await writeAudit(ctx.db, {
+    actor_type: "customer", action: "customer.logged_in", entity_type: "customers", entity_id: customer.id,
+  });
+  const token = createSessionToken(customer.id, ctx.sessionSecret());
+  return json(200, { ok: true, newAccount: false, ...(await portalState(ctx.db, customer)) },
+    { "set-cookie": sessionCookieHeader(token, ctx.secureCookies) });
+}
+
+// POST /api/portal/password  { currentPassword, newPassword }  (signed in)
+export async function handleChangePassword(request: Request, ctx: PortalContext): Promise<Response> {
+  const customer = await sessionCustomer(request, ctx);
+  if (!customer) return fail(401, "not_signed_in", "Sign in first.");
+  const body = await readBody(request);
+  if (!body) return fail(400, "invalid_body", "Send {\"currentPassword\": \"…\", \"newPassword\": \"…\"}.");
+  if (!verifyCustomerPassword(typeof body.currentPassword === "string" ? body.currentPassword : "", customer.password_hash)) {
+    return fail(401, "invalid_credentials", "Your current password is not right.");
+  }
+  const pw = checkNewPassword(body.newPassword);
+  if (!pw.ok) return fail(400, pw.reason, pw.message);
+  await ctx.db.transaction(async (tx) => {
+    await tx.query("UPDATE customers SET password_hash = $2, password_set_at = now() WHERE id = $1",
+      [customer.id, hashCustomerPassword(body.newPassword as string)]);
+    await writeAudit(tx, { actor_type: "customer", action: "customer.password_changed", entity_type: "customers", entity_id: customer.id });
+  });
+  return json(200, { ok: true });
+}
+
+// ---- legacy phone + OTP (PHONE_OTP_ENABLED=1 only) ----------------------------------------
 
 // POST /api/portal/register  { phone }
 export async function handleRegister(request: Request, ctx: PortalContext): Promise<Response> {
@@ -162,7 +292,7 @@ export async function handleStatus(request: Request, ctx: PortalContext): Promis
 // POST /api/portal/devices  { macAddress, label? }
 export async function handleRegisterDevice(request: Request, ctx: PortalContext): Promise<Response> {
   const customer = await sessionCustomer(request, ctx);
-  if (!customer) return fail(401, "not_signed_in", "Verify your phone number first.");
+  if (!customer) return fail(401, "not_signed_in", "Sign in first.");
   const body = await readBody(request);
   if (!body) return fail(400, "invalid_body", "Send a JSON body like {\"macAddress\": \"02:ab:cd:12:34:56\"}.");
   const mac = normalizeMac(body.macAddress);
@@ -180,7 +310,7 @@ export async function handleRegisterDevice(request: Request, ctx: PortalContext)
       case "mac_already_registered":
         return fail(409, "mac_already_registered", "This device is already registered.", { state });
       case "phone_not_verified":
-        return fail(403, "phone_not_verified", "Verify your phone number first.", { state });
+        return fail(403, "phone_not_verified", "Sign in first.", { state });
     }
   }
   return json(201, { ok: true, device: { id: result.device.id, slot: result.device.slot, label: result.device.label,

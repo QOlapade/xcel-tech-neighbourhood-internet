@@ -1,5 +1,5 @@
 "use client";
-// Customer portal: welcome -> phone -> OTP -> devices + trial eligibility (P2-DEV-03).
+// Customer portal: welcome -> sign up / sign in (e-mail + password) -> devices + trial eligibility.
 // Brand header, dev banner, nav and footer come from the shared (customer) layout (P2-DEV-04).
 // Local development only. Copy marked [Draft placeholder copy] waits for Bola's sign-off.
 // No internet access is authorised by anything on this page.
@@ -17,7 +17,7 @@ type Device = { id: string; slot: number; label: string | null; macAddress: stri
 type DeviceEvent = { id: number; eventType: string; observedMac: string | null; occurredAt: string };
 type PortalState = {
   authenticated: true;
-  customer: { id: string; phoneDisplay: string };
+  customer: { id: string; phoneDisplay: string; email: string | null; displayName: string | null };
   maxDevices: number;
   devicesRegistered: number;
   devices: Device[];
@@ -25,7 +25,7 @@ type PortalState = {
   trial: TrialState;
 };
 type Notice = { kind: "error" | "ok"; title: string; text: string } | null;
-type Step = "loading" | "phone" | "otp" | "account";
+type Step = "loading" | "signin" | "signup" | "account";
 
 const EVENT_LABELS: Record<string, string> = {
   registered: "Device registered",
@@ -55,10 +55,10 @@ function testMac(): string {
 
 export default function PortalPage() {
   const [step, setStep] = useState<Step>("loading");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [displayName, setDisplayName] = useState("");
   const [phone, setPhone] = useState("");
-  const [phoneDisplay, setPhoneDisplay] = useState("");
-  const [code, setCode] = useState("");
-  const [devCode, setDevCode] = useState<string | null>(null);
   const [state, setState] = useState<PortalState | null>(null);
   const [mac, setMac] = useState("");
   const [label, setLabel] = useState("");
@@ -72,7 +72,7 @@ export default function PortalPage() {
       setState(body as PortalState);
       setStep("account");
     } else {
-      setStep("phone");
+      setStep("signin");
     }
   }, []);
 
@@ -81,28 +81,22 @@ export default function PortalPage() {
     if (step === "account" && !mac) setMac(testMac());
   }, [step, mac]);
 
-  async function requestCode(e?: FormEvent) {
-    e?.preventDefault();
-    setBusy(true); setNotice(null);
-    const { body } = await call("/api/portal/register", { method: "POST", body: JSON.stringify({ phone }) });
-    setBusy(false);
-    if (!body.ok) { setNotice({ kind: "error", title: "Could not send a code", text: body.message }); return; }
-    setPhoneDisplay(body.phoneDisplay);
-    setDevCode(body.devStubCode ?? null);
-    setCode("");
-    setStep("otp");
-  }
-
-  async function verify(e: FormEvent) {
+  async function submitAuth(e: FormEvent) {
     e.preventDefault();
     setBusy(true); setNotice(null);
-    const { body } = await call("/api/portal/verify-otp", { method: "POST", body: JSON.stringify({ phone, code }) });
+    const signup = step === "signup";
+    const { body } = await call(signup ? "/api/portal/signup" : "/api/portal/login", {
+      method: "POST",
+      body: JSON.stringify(signup ? { email, password, displayName, phone } : { email, password }),
+    });
     setBusy(false);
-    if (!body.ok) { setNotice({ kind: "error", title: "Verification failed", text: body.message }); return; }
+    if (!body.ok) {
+      setNotice({ kind: "error", title: signup ? "Could not create your account" : "Could not sign you in", text: body.message });
+      return;
+    }
     setState(body as PortalState);
-    setDevCode(null);
-    setNotice({ kind: "ok", title: body.newAccount ? "Account created" : "Signed in",
-      text: `${body.customer.phoneDisplay} is verified.` });
+    setPassword("");
+    setNotice({ kind: "ok", title: body.newAccount ? "Account created" : "Signed in", text: `Welcome, ${body.customer.displayName ?? body.customer.email}.` });
     setStep("account");
   }
 
@@ -127,12 +121,12 @@ export default function PortalPage() {
 
   async function signOut() {
     await call("/api/portal/session", { method: "DELETE" });
-    setState(null); setPhone(""); setCode(""); setNotice(null); setDeviceNotice(null); setMac("");
-    setStep("phone");
+    setState(null); setPassword(""); setNotice(null); setDeviceNotice(null); setMac("");
+    setStep("signin");
   }
 
-  const stepIndex = step === "otp" ? 1 : step === "account" ? 2 : 0;
-  const stepNames = ["Phone", "Verify", "Devices"];
+  const stepIndex = step === "account" ? 1 : 0;
+  const stepNames = ["Account", "Devices"];
   const full = state ? state.devicesRegistered >= state.maxDevices : false;
 
   return (
@@ -141,7 +135,7 @@ export default function PortalPage() {
         <Draft />
         <h1 id="xt-title">Neighbourhood Wi-Fi</h1>
         <p>
-          Simple internet for your neighbourhood. Register your mobile number, add up to two devices,
+          Simple internet for your neighbourhood. Create an account with your e-mail, add up to two devices,
           and start with a free 60-minute trial.
         </p>
       </section>
@@ -156,41 +150,48 @@ export default function PortalPage() {
 
       {step === "loading" && <div className="xt-card"><p>Loading…</p></div>}
 
-      {step === "phone" && (
-        <form className="xt-card" onSubmit={requestCode} noValidate>
-          <h2>Enter your mobile number</h2>
-          <p>One mobile number per account. We will send a 6-digit code to confirm it. <Draft /></p>
-          <label className="xt-label" htmlFor="xt-phone">Mobile number</label>
-          <input id="xt-phone" className="xt-input" type="tel" inputMode="tel" autoComplete="tel"
-            placeholder="0803 123 4567" value={phone} onChange={(e) => setPhone(e.target.value)} required />
-          <p className="xt-hint">Nigerian numbers like 0803 123 4567 or +234 803 123 4567.</p>
-          <button className="xt-btn" type="submit" disabled={busy}>{busy ? "Sending…" : "Send code"}</button>
-          {notice && <Alert notice={notice} />}
-        </form>
-      )}
-
-      {step === "otp" && (
-        <form className="xt-card" onSubmit={verify} noValidate>
-          <h2>Enter the 6-digit code</h2>
-          <p>Sent to <strong>{phoneDisplay}</strong>. The code expires in 10 minutes. <Draft /></p>
-          {devCode && (
-            <div className="xt-alert xt-alert-dev" role="status">
-              <strong>DEV STUB OTP: no SMS was sent</strong>
-              Local testing code: <span className="xt-devcode" data-testid="dev-otp">{devCode}</span>
-            </div>
+      {(step === "signin" || step === "signup") && (
+        <form className="xt-card" onSubmit={submitAuth} noValidate>
+          <h2>{step === "signup" ? "Create your account" : "Sign in"}</h2>
+          <p>
+            {step === "signup"
+              ? "Use your e-mail address and choose a password (at least 8 characters)."
+              : "Sign in with the e-mail and password you signed up with."} <Draft />
+          </p>
+          {step === "signup" && (
+            <>
+              <label className="xt-label" htmlFor="xt-name">Your name</label>
+              <input id="xt-name" className="xt-input" style={{ fontSize: 16 }} autoComplete="name" maxLength={80}
+                placeholder="e.g. Ada Obi" value={displayName} onChange={(e) => setDisplayName(e.target.value)} />
+            </>
           )}
-          <label className="xt-label" htmlFor="xt-code">Verification code</label>
-          <input id="xt-code" className="xt-input xt-input-code" inputMode="numeric" autoComplete="one-time-code"
-            maxLength={6} placeholder="••••••" value={code}
-            onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} required />
-          <button className="xt-btn" type="submit" disabled={busy || code.length !== 6}>
-            {busy ? "Checking…" : "Verify number"}
+          <label className="xt-label" htmlFor="xt-email">E-mail</label>
+          <input id="xt-email" className="xt-input" style={{ fontSize: 16 }} type="email" inputMode="email"
+            autoComplete="email" autoCapitalize="off" spellCheck={false} placeholder="name@example.com"
+            value={email} onChange={(e) => setEmail(e.target.value)} required />
+          <label className="xt-label" htmlFor="xt-password">Password</label>
+          <input id="xt-password" className="xt-input" style={{ fontSize: 16 }} type="password"
+            autoComplete={step === "signup" ? "new-password" : "current-password"} minLength={8}
+            value={password} onChange={(e) => setPassword(e.target.value)} required />
+          {step === "signup" && (
+            <>
+              <label className="xt-label" htmlFor="xt-phone">Mobile number (optional)</label>
+              <input id="xt-phone" className="xt-input" style={{ fontSize: 16 }} type="tel" inputMode="tel"
+                autoComplete="tel" placeholder="0803 123 4567" value={phone} onChange={(e) => setPhone(e.target.value)} />
+              <p className="xt-hint">So we can reach you about your payments. Not used to sign in.</p>
+            </>
+          )}
+          <button className="xt-btn" type="submit" disabled={busy || !email || password.length < (step === "signup" ? 8 : 1)}>
+            {busy ? "Please wait…" : step === "signup" ? "Create account" : "Sign in"}
           </button>
           {notice && <Alert notice={notice} />}
           <p className="xt-hint">
-            <button type="button" className="xt-link" onClick={() => { setStep("phone"); setNotice(null); }}>Change number</button>
-            {" · "}
-            <button type="button" className="xt-link" onClick={() => void requestCode()}>Send a new code</button>
+            {step === "signup" ? "Already have an account? " : "New here? "}
+            <button type="button" className="xt-link"
+              onClick={() => { setStep(step === "signup" ? "signin" : "signup"); setNotice(null); }}>
+              {step === "signup" ? "Sign in" : "Create an account"}
+            </button>
+            {step === "signin" && <> · Forgot your password? Ask Xcel Tech to reset it.</>}
           </p>
         </form>
       )}
@@ -201,9 +202,10 @@ export default function PortalPage() {
             <div className="xt-account">
               <div>
                 <div className="xt-muted" style={{ margin: 0 }}>Account</div>
-                <strong style={{ fontSize: 18 }}>{state.customer.phoneDisplay}</strong>
+                <strong style={{ fontSize: 18 }}>{state.customer.displayName ?? state.customer.phoneDisplay}</strong>
+                {state.customer.displayName && <div className="xt-muted" style={{ margin: 0 }}>{state.customer.phoneDisplay}</div>}
               </div>
-              <span className="xt-verified">✓ Number verified</span>
+              <span className="xt-verified">✓ Signed in</span>
             </div>
             {notice && <Alert notice={notice} />}
           </div>
@@ -282,10 +284,11 @@ export default function PortalPage() {
             </section>
           )}
 
+          <a className="xt-btn xt-btn-link" href="/packages">Buy a package</a>
           <a className="xt-btn xt-btn-link" href="/dashboard">Open your dashboard</a>
 
           <button type="button" className="xt-btn xt-btn-ghost" onClick={() => void signOut()}>
-            Sign out (restart walkthrough)
+            Sign out
           </button>
         </>
       )}

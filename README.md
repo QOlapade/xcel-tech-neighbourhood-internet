@@ -90,6 +90,29 @@ curl -s http://localhost:3000/api/health
 # {"status":"ok","service":"Xcel Tech Neighbourhood Internet", ..., "job":"P2-DEV-08", "dataModel":{"version":"1.1","moduleGroups":10,"tableCount":20,...}}
 ```
 
+## E-mail accounts and bank-transfer payments (current)
+
+These replace phone + OTP sign-up and hold payments open until Paystack approves the account.
+
+- **Accounts.** Customers sign up on `/portal` with an **e-mail address and a password** (8+ characters; phone number optional, for contact only). Passwords are scrypt-hashed like admin passwords. Five wrong passwords for one e-mail within 15 minutes lock sign-in for that e-mail (429). Forgotten password: an admin opens the customer in **/admin → Customers** and clicks **Reset password**, which shows a one-time temporary password to pass on (no e-mail is sent). Customers change their password with `POST /api/portal/password`. The old phone + OTP routes answer `410 phone_otp_disabled` unless `PHONE_OTP_ENABLED=1`. Migration `0011_email_auth_bank_transfer.sql` makes `customers.phone_e164` optional and adds `email`, `password_hash`, `password_set_at` and the generated `identity_verified_at`; existing phone accounts keep working.
+- **Prices.** Only the **owner** admin account can approve a package and put it on sale: **/admin → Packages**, set a price, choose *Approved* and *On sale: Yes*. Other admins can still create and price drafts. Real customers (production, `DEV_FIXTURE_VIEWER` unset) see only packages that are on sale.
+- **Bank transfer.** Set `BANK_TRANSFER_BANK_NAME`, `BANK_TRANSFER_ACCOUNT_NUMBER` and `BANK_TRANSFER_ACCOUNT_NAME` (optionally `BANK_TRANSFER_INSTRUCTIONS`). On `/packages` a signed-in customer clicks **Pay by bank transfer** and gets the bank details, the exact amount (from the package row) and a reference like `XT-7KQ4MZ` to put in the narration. At most 3 transfers can wait at once per customer.
+- **Confirming.** **/admin → Payments → Bank transfers waiting for you.** Check your bank app, then **Confirm** (type the amount you received; it must equal the price) or **Reject** (the customer sees your reason). Confirming credits the package through the same ledger path as a verified Paystack payment and calls the access hook (RADIUS CoA once wired). Decisions are final and audited. The database refuses to mark a transfer successful without a confirmation row. A mistaken confirmation is undone with **Record reversal**, which revokes what is left of the package; refund the money yourself.
+- **API.** `POST /api/portal/signup`, `POST /api/portal/login`, `POST /api/portal/password`, `GET|POST /api/payments/bank-transfer`, `POST /api/admin/payments/:id/confirm-transfer`, `POST /api/admin/payments/:id/reject-transfer`, `POST /api/admin/customers/:id/reset-password`.
+- **Tests.** `tests/email-auth-bank-transfer.test.ts`.
+
+> **Trial abuse.** E-mail addresses are free, so one person can open several accounts. Each **device** (MAC) can only be active on one account at a time, which limits this, but a determined person could still collect extra free trials. Watch for it in **/admin → Customers**; if it becomes a problem, the trial can be tied to the device or the trial length cut.
+
+## Running on your server behind Caddy
+
+1. Install Node 22.18+, clone to `/opt/xcel/app`, then `npm ci && npm run build` (see Setup).
+2. Put settings in `/etc/xcel/xcel.env` (mode 640, owner root:xcel): `NODE_ENV=production`, `DATABASE_URL` (or nothing for PGlite), `CUSTOMER_SESSION_SECRET` and `ADMIN_SESSION_SECRET` (two different `openssl rand -hex 32` values), `ADMIN_BOOTSTRAP_EMAIL` / `ADMIN_BOOTSTRAP_PASSWORD` (12+ characters; this becomes the **owner**), and the three `BANK_TRANSFER_*` values. Behind Caddy with HTTPS, leave the `*_INSECURE_COOKIES`, `OTP_DEV_STUB_EXPOSE_CODE`, `DEV_FIXTURE_VIEWER` and `ADMIN_LOCAL_DEV_SEED` lines out.
+3. `set -a; . /etc/xcel/xcel.env; set +a; npm run db:migrate` (as the `xcel` user, app stopped).
+4. systemd unit with `EnvironmentFile=/etc/xcel/xcel.env` and `ExecStart=/usr/bin/npx next start -p 3000 -H 127.0.0.1` so only Caddy can reach the app.
+5. Caddy: copy the two sites from `infra/caddy/Caddyfile.example`. The customer site never serves `/admin`, `/api/admin` or `/api/internal`; the admin site only answers your LAN.
+
+The Omada external portal + RADIUS hookup is the next step (`docs/OMADA-RADIUS-INTEGRATION.md`); `RADIUS_MODE` stays unset until then, so confirming a transfer records the credit but does not yet switch anyone's Wi-Fi on.
+
 ## Customer portal (P2-DEV-03)
 
 Full reference: **[`docs/PORTAL-P2-DEV-03.md`](docs/PORTAL-P2-DEV-03.md)**.

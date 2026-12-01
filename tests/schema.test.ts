@@ -10,7 +10,7 @@ describe("migrations and seed", () => {
   before(async () => { db = await freshDb(); });
   after(() => db.close());
 
-  it("creates exactly the 20 Version 1.1 tables on a fresh database", async () => {
+  it("creates exactly the 21 tables (Version 1.1 + bank transfers) on a fresh database", async () => {
     const rows = await db.query<{ table_name: string }>(
       `SELECT table_name FROM information_schema.tables
         WHERE table_schema = 'public' AND table_name <> 'schema_migrations' ORDER BY 1`);
@@ -19,7 +19,7 @@ describe("migrations and seed", () => {
 
   it("records every file and is a no-op when re-run", async () => {
     const applied = await db.query<{ name: string }>("SELECT name FROM schema_migrations ORDER BY name");
-    assert.equal(applied.length, 11); // 10 migrations + 1 seed
+    assert.equal(applied.length, 12); // 11 migrations + 1 seed
     const again = [...(await migrate(db)), ...(await seed(db))];
     assert.ok(again.every((f) => f.status === "already_applied"));
   });

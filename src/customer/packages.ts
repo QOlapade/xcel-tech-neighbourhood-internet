@@ -28,6 +28,14 @@ export const CHECKOUT_CLOSED = {
   notice: "Live payments are closed. No payment can be taken: no package has an approved price yet (Quadri's decision D9) and only Paystack test mode / a local test double exists for development (P2-DEV-06).",
 };
 
+/** Approved, sellable packages are bought by manual bank transfer (src/payments/bank-transfer.ts). */
+export const CHECKOUT_BANK_TRANSFER = {
+  enabled: true as const,
+  method: "bank_transfer" as const,
+  buttonLabel: "Pay by bank transfer",
+  notice: "Pay by bank transfer. Your package starts once Xcel Tech confirms the money has arrived.",
+};
+
 export const CATALOGUE_NOTICE =
   "Tariffs shown are ILLUSTRATIVE FIXTURES for layout and workflow verification only. They are not live, not for sale and not official Xcel Tech offers until Quadri approves official packages and prices (decision D9) and live billing is built (P2-DEV-05).";
 
@@ -53,7 +61,7 @@ export interface PackageView {
   isSellable: boolean;
   approvalStatus: Package["approval_status"];
   notes: string | null;
-  checkout: typeof CHECKOUT_CLOSED;
+  checkout: typeof CHECKOUT_CLOSED | typeof CHECKOUT_BANK_TRANSFER;
 }
 
 const TYPE_LABELS: Record<PackageType, string> = {
@@ -96,7 +104,7 @@ export function toPackageView(p: Package): PackageView {
     isSellable: p.is_sellable,
     approvalStatus: p.approval_status,
     notes: p.notes,
-    checkout: CHECKOUT_CLOSED,
+    checkout: priceSource === "approved" ? CHECKOUT_BANK_TRANSFER : CHECKOUT_CLOSED,
   };
 }
 
@@ -112,13 +120,17 @@ export async function ensureCatalogueSeeded(db: Db): Promise<boolean> {
   return true;
 }
 
-/** Catalogue rows (retired packages are hidden), time -> data -> combined, smallest first. */
-export async function listPackages(db: Db): Promise<PackageView[]> {
+/**
+ * Catalogue rows (retired packages are hidden), time -> data -> combined, smallest first.
+ * `onlyOnSale`: show approved, sellable packages only (what real customers see).
+ */
+export async function listPackages(db: Db, opts: { onlyOnSale?: boolean } = {}): Promise<PackageView[]> {
   const rows = await db.query<Package>(
     `SELECT * FROM packages
       WHERE approval_status <> 'retired'
+        AND (NOT $1::boolean OR (approval_status = 'approved' AND is_sellable AND price_minor IS NOT NULL))
       ORDER BY CASE package_type WHEN 'time' THEN 1 WHEN 'data' THEN 2 ELSE 3 END,
-               time_allowance_seconds NULLS FIRST, data_allowance_bytes NULLS FIRST, code`);
+               time_allowance_seconds NULLS FIRST, data_allowance_bytes NULLS FIRST, code`, [opts.onlyOnSale === true]);
   return rows.map(toPackageView);
 }
 
@@ -126,18 +138,21 @@ export interface Catalogue {
   ok: true;
   notice: string;
   livePaymentsEnabled: false;
+  /** Packages that can be bought (by bank transfer). */
+  onSaleCount: number;
   checkout: typeof CHECKOUT_CLOSED;
   /** True when every listed price is an approved price (never the case with fixture data). */
   allPricesApproved: boolean;
   packages: PackageView[];
 }
 
-export async function getCatalogue(db: Db): Promise<Catalogue> {
-  const packages = await listPackages(db);
+export async function getCatalogue(db: Db, opts: { onlyOnSale?: boolean } = {}): Promise<Catalogue> {
+  const packages = await listPackages(db, opts);
   return {
     ok: true,
     notice: CATALOGUE_NOTICE,
     livePaymentsEnabled: false,
+    onSaleCount: packages.filter((p) => p.priceSource === "approved").length,
     checkout: CHECKOUT_CLOSED,
     allPricesApproved: packages.length > 0 && packages.every((p) => p.priceSource === "approved"),
     packages,

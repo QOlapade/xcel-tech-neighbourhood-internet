@@ -17,7 +17,7 @@ export function registerDevice(
 ): Promise<RegisterDeviceResult> {
   return db.transaction(async (tx) => {
     const customer = await lockCustomer(tx, input.customerId);
-    if (!customer.phone_verified_at) return { ok: false, reason: "phone_not_verified" };
+    if (!customer.identity_verified_at) return { ok: false, reason: "phone_not_verified" };
 
     const active = await tx.query<RegisteredDevice>(
       "SELECT * FROM registered_devices WHERE customer_id = $1 AND status = 'active' ORDER BY slot",

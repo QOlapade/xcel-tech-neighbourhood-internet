@@ -15,7 +15,7 @@ export const version11Modules = {
   "Customer management": ["customers", "phone_verifications"],
   "Device management": ["registered_devices", "device_events"],
   Packages: ["packages", "package_rules"],
-  Payments: ["payment_transactions", "payment_webhooks"],
+  Payments: ["payment_transactions", "payment_webhooks", "bank_transfer_confirmations"],
   Billing: ["entitlements", "entitlement_ledger"],
   Trials: ["trial_cycles", "trial_history"],
   Authentication: ["radius_users", "radius_sessions"],

@@ -10,7 +10,7 @@ import { TRIAL_ALLOWANCE_SECONDS } from "../db/entitlements.ts";
 import type {
   AccountStatus, Customer, Entitlement, LedgerEntry, Package, PaymentTransaction, RegisteredDevice, TrialStatus,
 } from "../db/types.ts";
-import { formatPhone } from "../portal/phone.ts";
+import { accountLabel } from "../portal/phone.ts";
 import { formatData, formatDuration, formatWat, toMb, toMinutes } from "./format.ts";
 import { FIXTURE_ACCOUNTS, FIXTURE_DATA_LABEL, isFixturePhone, type FixtureKey } from "./fixtures.ts";
 import { PRICE_SOURCE_BADGES, priceSourceOf, type PriceSource } from "./packages.ts";
@@ -72,7 +72,9 @@ export interface DashboardView {
   source: "fixture" | "customer";
   fixture: { key: FixtureKey; title: string; description: string; label: typeof FIXTURE_DATA_LABEL } | null;
   account: {
+    /** Account label shown on screen: e-mail, else the legacy phone number. */
     phoneDisplay: string;
+    email: string | null;
     displayName: string | null;
     accountStatus: AccountStatus;
     trialStatus: TrialStatus;
@@ -165,7 +167,7 @@ export async function getDashboard(
   const now = opts.now ?? new Date();
   const [customer] = await db.query<Customer>("SELECT * FROM customers WHERE id = $1", [customerId]);
   if (!customer) throw new Error(`customer ${customerId} not found`);
-  const fixtureAccount = isFixturePhone(customer.phone_e164);
+  const fixtureAccount = customer.phone_e164 !== null && isFixturePhone(customer.phone_e164);
 
   const devices = await db.query<RegisteredDevice>(
     "SELECT * FROM registered_devices WHERE customer_id = $1 AND status = 'active' ORDER BY slot", [customerId]);
@@ -267,7 +269,8 @@ export async function getDashboard(
     source: fixture ? "fixture" : "customer",
     fixture,
     account: {
-      phoneDisplay: fixtureAccount ? `${formatPhone(customer.phone_e164)} (fictional)` : formatPhone(customer.phone_e164),
+      phoneDisplay: fixtureAccount ? `${accountLabel(customer)} (fictional)` : accountLabel(customer),
+      email: customer.email,
       displayName: customer.display_name,
       accountStatus: customer.account_status,
       trialStatus: customer.trial_status,

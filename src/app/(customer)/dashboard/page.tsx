@@ -177,7 +177,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Se
       {result.kind === "signed_out" && (
         <section className="xt-card">
           <h2>Sign in to see your balance</h2>
-          <p>Verify your mobile number on the Account page to see your minutes, data, devices and history. <Draft /></p>
+          <p>Sign in on the Account page to see your minutes, data, devices and history. <Draft /></p>
           <Link className="xt-btn xt-btn-link" href="/portal">Go to Account</Link>
         </section>
       )}

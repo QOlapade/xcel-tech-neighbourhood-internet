@@ -140,8 +140,8 @@ export class PaymentService {
         `amount and currency come only from the package row; refused caller field(s): ${forbidden.join(", ")}`);
     }
     const [customer] = await this.db.query<Customer>("SELECT * FROM customers WHERE id = $1", [input.customerId]);
-    if (!customer || customer.account_status !== "active" || !customer.phone_verified_at) {
-      throw new PaymentError("customer_not_eligible", "only an active customer with a verified phone can pay");
+    if (!customer || customer.account_status !== "active" || !customer.identity_verified_at) {
+      throw new PaymentError("customer_not_eligible", "only an active, signed-up customer can pay");
     }
     const [pkg] = await this.db.query<Package>("SELECT * FROM packages WHERE id = $1", [input.packageId]);
     if (!pkg) throw new PaymentError("package_not_found", `package ${input.packageId} not found`);

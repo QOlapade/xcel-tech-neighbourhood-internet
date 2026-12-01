@@ -40,6 +40,12 @@ export function formatPhone(e164: string): string {
   return m ? `+234 ${m[1]} ${m[2]} ${m[3]}` : e164;
 }
 
+/** What to show for an account: its login e-mail, else its (legacy) phone number. */
+export function accountLabel(c: { email?: string | null; phone_e164: string | null }): string {
+  if (c.email) return c.email;
+  return c.phone_e164 ? formatPhone(c.phone_e164) : "—";
+}
+
 /** "+2348031234567" -> "+234 803 *** 4567" for logs. */
 export function maskPhone(e164: string): string {
   return e164.length > 8 ? `${e164.slice(0, 7)}***${e164.slice(-4)}` : "***";
