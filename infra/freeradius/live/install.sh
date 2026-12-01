@@ -37,6 +37,9 @@ install -m 640 -o freerad -g freerad "$HERE/xcel_rest.mod" "$RADDB/mods-availabl
 ln -sf ../mods-available/xcel_rest "$RADDB/mods-enabled/xcel_rest"
 install -m 640 -o freerad -g freerad "$HERE/xcel-live.site" "$RADDB/sites-available/xcel-live"
 rm -f "$RADDB/sites-enabled/default" "$RADDB/sites-enabled/inner-tunnel"
+# The stock EAP module (WPA-Enterprise) needs the default sites' "Auth-Type EAP" section and
+# refuses to load without it. The hotspot does not use EAP, so it is switched off.
+rm -f "$RADDB/mods-enabled/eap"
 ln -sf ../sites-available/xcel-live "$RADDB/sites-enabled/xcel-live"
 chown -R freerad:freerad "$RADDB/clients.conf"
 
