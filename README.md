@@ -101,7 +101,9 @@ These replace phone + OTP sign-up and hold payments open until Paystack approves
 - **API.** `POST /api/portal/signup`, `POST /api/portal/login`, `POST /api/portal/password`, `GET|POST /api/payments/bank-transfer`, `POST /api/admin/payments/:id/confirm-transfer`, `POST /api/admin/payments/:id/reject-transfer`, `POST /api/admin/customers/:id/reset-password`.
 - **Tests.** `tests/email-auth-bank-transfer.test.ts`.
 
-> **Trial abuse.** E-mail addresses are free, so one person can open several accounts. Each **device** (MAC) can only be active on one account at a time, which limits this, but a determined person could still collect extra free trials. Watch for it in **/admin → Customers**; if it becomes a problem, the trial can be tied to the device or the trial length cut.
+- **One device, one account (0012).** A device's MAC address belongs for good to the **first** account that registers it. No other account can ever add it, even after it is removed (the owner can remove and re-add it). Another account trying gets `409 mac_bound_to_other_account` without being told whose it is, and the attempt is listed in **/admin → Customers → Device ownership**. For a phone that was sold or given away: remove it from the old customer, then **Release MAC** there (audited); the next account to register it owns it. The database enforces this too (`device_mac_bindings`).
+
+> **Trial abuse.** E-mail addresses are free, but a new account cannot reuse a device that another account has already registered, so it cannot take a second free trial on that device. Phones use private (randomised) Wi-Fi MAC addresses: the address is fixed per network unless the user resets it or turns on rotating addresses, so a determined person can still show up with a "new" device. Watch the attempts list.
 
 ## Running on your server behind Caddy
 

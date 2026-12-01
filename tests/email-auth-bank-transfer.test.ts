@@ -171,6 +171,70 @@ describe("e-mail + password accounts", () => {
   });
 });
 
+describe("one device belongs to one account (0012)", () => {
+  let h: Harness;
+  beforeEach(async () => { h = await harness(); });
+  const addDevice = (cookie: string, macAddress: string) =>
+    run(P.handleRegisterDevice(req("/x", "POST", { macAddress, label: "Phone" }, cookie), h.portal));
+
+  it("a MAC registered by one e-mail account can never be added to a second account, even after removal", async () => {
+    const a = (await signup(h, "a@example.com")).cookie;
+    const b = (await signup(h, "b@example.com")).cookie;
+    const mac = nextMac();
+    const first = await addDevice(a, mac);
+    assert.equal(first.status, 201);
+
+    const whileActive = await addDevice(b, mac);
+    assert.deepEqual([whileActive.status, whileActive.body.error], [409, "mac_bound_to_other_account"]);
+    assert.doesNotMatch(whileActive.body.message, /a@example\.com/, "the other account is never revealed");
+
+    // Account A removes it; B still cannot take it.
+    await h.db.query("UPDATE registered_devices SET status = 'removed', removed_at = now() WHERE id = $1", [first.body.device.id]);
+    const afterRemoval = await addDevice(b, mac);
+    assert.equal(afterRemoval.body.error, "mac_bound_to_other_account");
+    assert.equal(await count(h.db, "SELECT count(*)::int AS n FROM audit_logs WHERE action = 'device.mac_bound_to_other_account'"), 2);
+
+    // The owner can add it back.
+    const again = await addDevice(a, mac);
+    assert.equal(again.status, 201, JSON.stringify(again.body));
+  });
+
+  it("the database refuses it too, whatever path inserts the row", async () => {
+    await signup(h, "a@example.com"); await signup(h, "b@example.com");
+    const [ca] = await h.db.query<Customer>("SELECT * FROM customers WHERE email = 'a@example.com'");
+    const [cb] = await h.db.query<Customer>("SELECT * FROM customers WHERE email = 'b@example.com'");
+    const mac = nextMac();
+    await registerDevice(h.db, { customerId: ca.id, macAddress: mac });
+    await h.db.query("UPDATE registered_devices SET status = 'removed', removed_at = now() WHERE mac_address = $1", [mac]);
+    await assert.rejects(
+      h.db.query("INSERT INTO registered_devices (customer_id, slot, mac_address) VALUES ($1, 1, $2)", [cb.id, mac]),
+      /mac_bound_to_other_account/);
+    await assert.rejects(h.db.query("DELETE FROM device_mac_bindings"), /append-only|not allowed|forbid|mutation/i);
+  });
+
+  it("an admin release (after removing the device) lets the next account own it; the attempt list shows who tried", async () => {
+    const a = (await signup(h, "a@example.com")).cookie;
+    const b = (await signup(h, "b@example.com")).cookie;
+    const mac = nextMac();
+    const dev = (await addDevice(a, mac)).body.device;
+    await addDevice(b, mac);
+    const admin = await adminCookie(h);
+    const rel = (body: unknown) => run(H.handleReleaseDeviceMac(req("/x", "POST", body, admin), h.admin));
+    assert.equal((await rel({ macAddress: mac })).body.error, "reason_required");
+    const stillActive = await rel({ macAddress: mac, reason: "sold" });
+    assert.deepEqual([stillActive.status, stillActive.body.error], [409, "device_still_active"]);
+    const [ca] = await h.db.query<Customer>("SELECT * FROM customers WHERE email = 'a@example.com'");
+    await run(H.handleRemoveDevice(req("/x", "DELETE", { reason: "sold" }, admin), h.admin, ca.id, dev.id));
+    const ok = await rel({ macAddress: mac.toUpperCase(), reason: "Phone sold to b@example.com" });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal((await addDevice(b, mac)).status, 201);
+    assert.equal((await addDevice(a, mac)).body.error, "mac_bound_to_other_account", "now B owns it");
+    const { listForeignDeviceAttempts } = await import("../src/admin/customers.ts");
+    const attempts = await listForeignDeviceAttempts(h.db);
+    assert.ok(attempts.some((x) => x.triedBy === "b@example.com" && x.owner === "a@example.com"));
+  });
+});
+
 describe("manual bank transfer", () => {
   let h: Harness;
   let cookie: string;
@@ -291,5 +355,3 @@ describe("manual bank transfer", () => {
   });
 });
 
-// keep registerDevice import used (device contract still reads identity_verified_at)
-void registerDevice;

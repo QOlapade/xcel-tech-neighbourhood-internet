@@ -24,11 +24,12 @@
 //   POST   /api/admin/payments/:id/confirm-transfer          { amountReceived, note }  bank transfer -> credit
 //   POST   /api/admin/payments/:id/reject-transfer           { note }                  bank transfer -> failed
 //   POST   /api/admin/customers/:id/reset-password           { reason } -> one-time temporary password
+//   POST   /api/admin/devices/release                        { macAddress, reason } -> MAC can move to another account
 //   GET    /api/admin/settings/bandwidth
 //   PUT    /api/admin/settings/bandwidth
 //   GET    /api/admin/reports/usage[?from=&to=]
 //   GET    /api/admin/audit-logs[?action=&actorType=&entityId=&limit=]
-import { inspectCustomer, listCustomers, removeCustomerDevice, requestCustomerDisconnect, resetCustomerPassword, setCustomerSuspended } from "./customers.ts";
+import { inspectCustomer, listCustomers, removeCustomerDevice, requestCustomerDisconnect, releaseDeviceMac, resetCustomerPassword, setCustomerSuspended } from "./customers.ts";
 import { listAuditLogs } from "./audit.ts";
 import { withAdmin, type AdminContext } from "./auth.ts";
 import { ensureAdminDevFixtures } from "./dev-seed.ts";
@@ -180,6 +181,14 @@ export function handleResetCustomerPassword(request: Request, ctx: AdminContext,
     const reason = requireReason(await body(request));
     const out = await resetCustomerPassword(ctx.db, s.admin.id, customerId, reason);
     return out ? json(200, { ok: true, ...out }) : notFound("customer");
+  }));
+}
+
+export function handleReleaseDeviceMac(request: Request, ctx: AdminContext): Promise<Response> {
+  return withAdmin(request, ctx, "customers", (s) => guarded(async () => {
+    const b = await body(request);
+    const reason = requireReason(b);
+    return json(200, { ok: true, ...(await releaseDeviceMac(ctx.db, s.admin.id, b.macAddress, reason)) });
   }));
 }
 

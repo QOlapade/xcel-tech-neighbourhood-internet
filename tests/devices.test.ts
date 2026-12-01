@@ -50,6 +50,6 @@ describe("two-device limit", () => {
     const y = await createCustomer(db);
     await registerDevice(db, { customerId: x.id, macAddress: "02:00:00:00:04:02" });
     assert.deepEqual(await registerDevice(db, { customerId: y.id, macAddress: "02:00:00:00:04:02" }),
-      { ok: false, reason: "mac_already_registered" });
+      { ok: false, reason: "mac_bound_to_other_account" }); // 0012: a MAC belongs to its first account
   });
 });

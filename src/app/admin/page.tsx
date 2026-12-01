@@ -9,7 +9,7 @@ import { Fragment } from "react";
 import { listAuditLogs } from "@/admin/audit.ts";
 import { resolveAdminToken } from "@/admin/auth.ts";
 import { getAdminContext } from "@/admin/context.ts";
-import { inspectCustomer, listCustomers } from "@/admin/customers.ts";
+import { inspectCustomer, listCustomers, listForeignDeviceAttempts } from "@/admin/customers.ts";
 import { getOverview, getUsageReport, REVENUE_LABEL } from "@/admin/figures.ts";
 import { maybeSeedDevFixtures } from "@/admin/handlers.ts";
 import { MFA_OPEN_DECISION_NOTE } from "@/admin/mfa-hook.ts";
@@ -128,6 +128,7 @@ async function CustomersTab({ customerId, session }: { customerId: string | null
   const customers = await listCustomers(ctx.db);
   const detail = customerId ? await inspectCustomer(ctx.db, customerId) : null;
   const mayAct = can(session.admin.role, "customers");
+  const foreignAttempts = await listForeignDeviceAttempts(ctx.db, 10);
   return (
     <>
       <h1>Customers</h1>
@@ -147,6 +148,31 @@ async function CustomersTab({ customerId, session }: { customerId: string | null
             ))}
           </tbody>
         </table>
+      </section>
+      <section className="xa-card" data-testid="device-ownership">
+        <h2>Device ownership</h2>
+        <p className="xa-muted">Each device (MAC address) belongs to the first account that registered it and can never be added to another account. If a customer sold or gave away a device, remove it from their account below, then release its MAC here so the new owner can register it.</p>
+        {foreignAttempts.length > 0 && (
+          <table className="xa-table" data-testid="foreign-device-attempts">
+            <thead><tr><th>When</th><th>Account that tried</th><th>MAC</th><th>Belongs to</th></tr></thead>
+            <tbody>
+              {foreignAttempts.map((a) => (
+                <tr key={a.id}>
+                  <td>{a.occurredAtWat}</td>
+                  <td><Link href={`/admin?tab=customers&customer=${a.customerId}`}>{a.triedBy ?? a.customerId.slice(0, 8)}</Link></td>
+                  <td className="mono">{a.macAddress}</td>
+                  <td>{a.ownerCustomerId ? <Link href={`/admin?tab=customers&customer=${a.ownerCustomerId}`}>{a.owner ?? a.ownerCustomerId.slice(0, 8)}</Link> : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {mayAct && (
+          <ActionForm endpoint="/api/admin/devices/release" method="POST" submitLabel="Release MAC" ghost fields={[
+            { name: "macAddress", label: "Device MAC", type: "text", required: true, placeholder: "02:AB:CD:12:34:56" },
+            { name: "reason", label: "Reason (audited)", type: "text", required: true, placeholder: "Phone sold to a neighbour" },
+          ]} confirm="Release this MAC? The next account that registers it will own it." />
+        )}
       </section>
       {detail && (
         <section className="xa-card" data-testid="customer-detail">
@@ -191,7 +217,7 @@ async function CustomersTab({ customerId, session }: { customerId: string | null
             <tbody>
               {detail.devices.map((d) => (
                 <tr key={d.id}>
-                  <td>{d.slot}</td><td>{d.label ?? "—"}</td><td className="mono">{d.macAddress}</td><td>{d.status}</td><td>{d.registeredAtWat}</td>
+                  <td>{d.slot}</td><td>{d.label ?? "—"}</td><td className="mono">{d.macAddress}{d.lockedToThisAccount ? <> <span className="xa-badge xa-badge-ok">locked to this account</span></> : null}</td><td>{d.status}</td><td>{d.registeredAtWat}</td>
                   <td>{mayAct && d.status === "active" && (
                     <ActionForm endpoint={`/api/admin/customers/${detail.customer.id}/devices/${d.id}`} method="DELETE" submitLabel="Remove" small ghost
                       fixed={{ reason: "Removed by admin from the operations console" }} confirm="Remove this device? The slot is freed and the removal is audited." />

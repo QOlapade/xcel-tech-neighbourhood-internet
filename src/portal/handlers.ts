@@ -309,6 +309,10 @@ export async function handleRegisterDevice(request: Request, ctx: PortalContext)
           { state });
       case "mac_already_registered":
         return fail(409, "mac_already_registered", "This device is already registered.", { state });
+      case "mac_bound_to_other_account":
+        return fail(409, "mac_bound_to_other_account",
+          "This device is already linked to another Xcel Tech account. Each device can only ever be used with one account. If you bought or were given this device, contact Xcel Tech to move it to your account.",
+          { state });
       case "phone_not_verified":
         return fail(403, "phone_not_verified", "Sign in first.", { state });
     }

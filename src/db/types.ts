@@ -369,6 +369,7 @@ export interface Tables {
   admin_users: AdminUser;
   audit_logs: AuditLog;
   bank_transfer_confirmations: BankTransferConfirmation;
+  device_mac_bindings: DeviceMacBinding;
 }
 export type TableName = keyof Tables;
 
@@ -377,8 +378,18 @@ export const TABLE_NAMES: readonly TableName[] = [
   "package_rules", "payment_transactions", "payment_webhooks", "entitlements", "entitlement_ledger",
   "trial_cycles", "trial_history", "radius_users", "radius_sessions", "access_points",
   "network_events", "usage_records", "service_health", "admin_users", "audit_logs",
-  "bank_transfer_confirmations",
+  "bank_transfer_confirmations", "device_mac_bindings",
 ];
+
+/** 0012: the account that owns a device MAC for good (until an admin releases it). */
+export interface DeviceMacBinding {
+  mac_address: string;
+  customer_id: string;
+  bound_at: Date;
+  released_at: Date | null;
+  released_by_admin_id: string | null;
+  release_reason: string | null;
+}
 
 /** 0011: what the customer said about a bank transfer and the admin's final decision. */
 export interface BankTransferConfirmation {

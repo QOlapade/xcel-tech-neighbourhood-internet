@@ -10,6 +10,7 @@ import { formatWat } from "../customer/format.ts";
 import { adminAudit } from "./audit.ts";
 import type { DisconnectHook, DisconnectRequest, DisconnectResult } from "./disconnect-hook.ts";
 import { AdminInputError } from "./http.ts";
+import { normalizeMac } from "../portal/mac.ts";
 import { accountLabel } from "../portal/phone.ts";
 import { generateTemporaryPassword, hashCustomerPassword } from "../portal/password.ts";
 
@@ -40,6 +41,9 @@ export async function inspectCustomer(db: Queryable, customerId: string) {
   if (!c) return null;
   const devices = await db.query<RegisteredDevice>(
     "SELECT * FROM registered_devices WHERE customer_id = $1 ORDER BY status = 'active' DESC, slot, registered_at", [customerId]);
+  const bindings = await db.query<{ mac_address: string; customer_id: string; released_at: Date | null }>(
+    `SELECT mac_address::text AS mac_address, customer_id, released_at FROM device_mac_bindings
+      WHERE mac_address IN (SELECT mac_address FROM registered_devices WHERE customer_id = $1)`, [customerId]);
   const entitlements = await db.query<Entitlement & { package_code: string | null; package_name: string | null }>(
     `SELECT e.*, p.code AS package_code, p.name AS package_name FROM entitlements e LEFT JOIN packages p ON p.id = e.package_id
       WHERE e.customer_id = $1 ORDER BY e.status = 'active' DESC, e.created_at DESC LIMIT 20`, [customerId]);
@@ -60,6 +64,7 @@ export async function inspectCustomer(db: Queryable, customerId: string) {
     },
     devices: devices.map((d) => ({
       id: d.id, slot: d.slot, label: d.label, macAddress: d.mac_address, status: d.status,
+      lockedToThisAccount: bindings.some((b) => b.mac_address === d.mac_address && b.customer_id === c.id && !b.released_at),
       registeredAtWat: formatWat(d.registered_at), removedAtWat: d.removed_at ? formatWat(d.removed_at) : null,
     })),
     activeDeviceCount: devices.filter((d) => d.status === "active").length,
@@ -188,4 +193,49 @@ export async function resetCustomerPassword(db: Db, adminUserId: string, custome
       after: { email: c.email, reason, password_logged: false } });
     return { customerId: c.id, email: c.email, temporaryPassword };
   });
+}
+
+// ---- device ownership (0012) -------------------------------------------------------------
+
+/**
+ * A MAC belongs to the first account that registered it. Releasing frees it so the NEXT
+ * account to register it owns it (e.g. the phone was sold). Refused while the device is still
+ * active on its owner: remove it from that customer first.
+ */
+export async function releaseDeviceMac(db: Db, adminUserId: string, rawMac: unknown, reason: string) {
+  const mac = normalizeMac(rawMac);
+  if (!mac.ok) throw new AdminInputError("invalid_mac", mac.message);
+  return db.transaction(async (tx) => {
+    const [b] = await tx.query<{ customer_id: string; released_at: Date | null }>(
+      "SELECT customer_id, released_at FROM device_mac_bindings WHERE mac_address = $1 FOR UPDATE", [mac.mac]);
+    if (!b) throw new AdminInputError("mac_not_bound", "no account owns this MAC; any account can register it", 404);
+    if (b.released_at) throw new AdminInputError("already_released", "this MAC is already released", 409);
+    const [active] = await tx.query("SELECT 1 FROM registered_devices WHERE mac_address = $1 AND status = 'active'", [mac.mac]);
+    if (active) {
+      throw new AdminInputError("device_still_active", "remove this device from its current customer first, then release it", 409);
+    }
+    await tx.query(
+      `UPDATE device_mac_bindings SET released_at = now(), released_by_admin_id = $2, release_reason = $3 WHERE mac_address = $1`,
+      [mac.mac, adminUserId, reason]);
+    await adminAudit(tx, { adminUserId, action: "admin.device_mac_released", entityType: "customers", entityId: b.customer_id,
+      before: { mac_address: mac.mac, owner_customer_id: b.customer_id }, after: { released: true, reason } });
+    return { macAddress: mac.mac, previousOwnerCustomerId: b.customer_id, released: true };
+  });
+}
+
+/** Recent attempts to register a device that belongs to another account (possible trial abuse). */
+export async function listForeignDeviceAttempts(db: Queryable, limit = 20) {
+  const rows = await db.query<{ id: number; entity_id: string; after_state: { mac_address?: string; owner_customer_id?: string }; occurred_at: Date;
+    tried_by: string | null; owner: string | null }>(
+    `SELECT a.id, a.entity_id, a.after_state, a.occurred_at,
+            COALESCE(t.email, t.phone_e164) AS tried_by, COALESCE(o.email, o.phone_e164) AS owner
+       FROM audit_logs a
+       LEFT JOIN customers t ON t.id::text = a.entity_id
+       LEFT JOIN customers o ON o.id::text = a.after_state->>'owner_customer_id'
+      WHERE a.action = 'device.mac_bound_to_other_account'
+      ORDER BY a.occurred_at DESC, a.id DESC LIMIT $1`, [limit]);
+  return rows.map((r) => ({
+    id: r.id, customerId: r.entity_id, triedBy: r.tried_by, macAddress: r.after_state?.mac_address ?? null,
+    ownerCustomerId: r.after_state?.owner_customer_id ?? null, owner: r.owner, occurredAtWat: formatWat(r.occurred_at),
+  }));
 }

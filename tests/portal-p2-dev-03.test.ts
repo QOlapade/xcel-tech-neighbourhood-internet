@@ -296,7 +296,7 @@ describe("MAC already registered to another account", () => {
     await b.verify("0800 000 0302", stub.sent.at(-1)!.code);
     const r = await b.addDevice("02:00:00:00:03:01");
     assert.equal(r.status, 409);
-    assert.equal(r.body.error, "mac_already_registered");
+    assert.equal(r.body.error, "mac_bound_to_other_account"); // 0012: a MAC belongs to its first account
     await db.close();
   });
 });

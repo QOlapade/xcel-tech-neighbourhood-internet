@@ -93,6 +93,7 @@ const PROTECTED: [string, Handler, string, string[], unknown?][] = [
   ["POST /api/admin/payments/:id/confirm-transfer", H.handleConfirmTransfer, "POST", [UUID0], { amountReceived: "1", note: "x" }],
   ["POST /api/admin/payments/:id/reject-transfer", H.handleRejectTransfer, "POST", [UUID0], { note: "x" }],
   ["POST /api/admin/customers/:id/reset-password", H.handleResetCustomerPassword, "POST", [UUID0], { reason: "x" }],
+  ["POST /api/admin/devices/release", H.handleReleaseDeviceMac, "POST", [], { macAddress: "02:00:00:00:00:01", reason: "x" }],
   ["GET /api/admin/settings/bandwidth", H.handleGetBandwidth, "GET", []],
   ["PUT /api/admin/settings/bandwidth", H.handlePutBandwidth, "PUT", [], {}],
   ["GET /api/admin/reports/usage", H.handleUsageReport, "GET", []],
