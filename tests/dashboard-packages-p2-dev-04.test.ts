@@ -87,7 +87,10 @@ describe("P2-DEV-04 dashboard: trial-exhausted fixture account", () => {
 
   it("has trial history from the ledger, every row marked ILLUSTRATIVE FIXTURE, and no payments", () => {
     const types = body.transactions.map((t: any) => t.type).sort();
-    assert.deepEqual(types, ["credit", "debit_time", "debit_time"]);
+    // Per-minute debits are rolled up into "usage" rows (one per day per grant), never listed one by one.
+    assert.equal(types.filter((t: string) => t === "credit").length, 1);
+    assert.ok(types.includes("usage"));
+    assert.ok(!types.some((t: string) => t.startsWith("debit_")));
     assert.ok(body.transactions.every((t: any) => t.isFixture && t.fixtureLabel === "ILLUSTRATIVE FIXTURE"));
     assert.equal(body.transactions.filter((t: any) => t.kind === "payment").length, 0);
   });
@@ -144,7 +147,11 @@ describe("P2-DEV-04 dashboard: paid fixture account", () => {
     assert.equal(payments[0].amountLabel, "No money collected (test stub, not a price)");
     assert.doesNotMatch(JSON.stringify(body.transactions), /₦/);
     const ledger = body.transactions.filter((t: any) => t.kind === "ledger").map((t: any) => t.type).sort();
-    assert.deepEqual(ledger, ["credit", "credit", "debit_data", "debit_time", "debit_time", "debit_time"]);
+    assert.equal(ledger.filter((t: string) => t === "credit").length, 2);
+    assert.ok(ledger.includes("usage"));
+    assert.ok(!ledger.some((t: string) => t.startsWith("debit_")), "no per-minute rows");
+    const usage = body.transactions.filter((t: any) => t.type === "usage");
+    assert.ok(usage.every((u: any) => /^−/.test(u.change)), "usage rows show the summed amount used");
     assert.ok(body.transactions.every((t: any) => t.fixtureLabel === "ILLUSTRATIVE FIXTURE"));
   });
 

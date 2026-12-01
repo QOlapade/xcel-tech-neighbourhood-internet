@@ -83,7 +83,11 @@ export interface DashboardView {
   status: { code: DashboardStatusCode; headline: string; detail: string; copyStatus: typeof DRAFT_PLACEHOLDER_COPY };
   /** Sum over active, in-validity entitlements. null = not limited by the active allowance. */
   remainingMinutes: number | null;
+  /** Exact seconds left (null = not time-limited), for the live countdown. */
+  remainingSeconds: number | null;
   remainingMinutesLabel: string;
+  /** True while one of the account's devices has an open RADIUS session with a recent update. */
+  online: boolean;
   remainingDataMb: number | null;
   remainingDataLabel: string;
   activePackage: {
@@ -118,6 +122,43 @@ function sumRemaining(ents: Entitlement[], allowance: (e: Entitlement) => number
   if (ents.length === 0) return 0;
   if (ents.some((e) => allowance(e) === null)) return null;
   return ents.reduce((s, e) => s + (allowance(e)! - used(e)), 0);
+}
+
+const watDate = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Lagos", day: "numeric", month: "short", year: "numeric" });
+
+/** Collapses the per-minute debit rows into one "usage" row per WAT day and package. */
+function usageSummaries(
+  debits: (LedgerEntry & { source_type: string; pkg_code: string | null })[], fixtureAccount: boolean,
+): DashboardTransaction[] {
+  const groups = new Map<string, { rows: typeof debits; day: string }>();
+  for (const l of debits) {
+    const day = watDate.format(l.created_at);
+    const key = `${day}|${l.entitlement_id}`;
+    const g = groups.get(key) ?? { rows: [], day };
+    g.rows.push(l);
+    groups.set(key, g);
+  }
+  return [...groups.entries()].map(([key, g]): DashboardTransaction => {
+    const first = g.rows[0];
+    const last = g.rows.reduce((a, b) => (b.created_at > a.created_at ? b : a));
+    const secs = g.rows.reduce((s, r) => s + Number(r.time_seconds_delta), 0);
+    const bytes = g.rows.reduce((s, r) => s + Number(r.data_bytes_delta), 0);
+    const what = first.source_type === "trial" ? "Free trial" : first.pkg_code ?? "Package";
+    const isFixture = fixtureAccount || (first.source_type === "paid" && first.pkg_code?.startsWith("FIXTURE-") === true);
+    return {
+      id: `usage:${key}`,
+      occurredAt: last.created_at.toISOString(),
+      occurredAtLabel: `${g.day} · last update ${formatWat(last.created_at)}`,
+      kind: "ledger",
+      type: "usage",
+      title: "Time and data used",
+      detail: `${what} · ${g.day}`,
+      change: [signedDuration(secs), signedData(bytes)].filter(Boolean).join(", ") || "−0 min",
+      amountLabel: null,
+      isFixture,
+      fixtureLabel: isFixture ? "ILLUSTRATIVE FIXTURE" : null,
+    };
+  });
 }
 
 function signedDuration(seconds: number) {
@@ -192,6 +233,12 @@ export async function getDashboard(
        FROM payment_transactions t LEFT JOIN packages p ON p.id = t.package_id
       WHERE t.customer_id = $1`, [customerId]);
 
+  // Online = an open session that reported in the last 3 minutes (Omada sends an update every minute).
+  const [{ n: openSessions }] = await db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM radius_sessions
+      WHERE customer_id = $1 AND status <> 'stopped'
+        AND COALESCE(last_interim_at, started_at) > $2::timestamptz - interval '3 minutes'`, [customerId, now]);
+
   const live = entitlements.filter((e) => isLive(e, now));
   const remainingSeconds = sumRemaining(live, (e) => e.time_allowance_seconds, (e) => e.time_used_seconds);
   const remainingBytes = sumRemaining(live, (e) => e.data_allowance_bytes, (e) => e.data_used_bytes);
@@ -237,7 +284,9 @@ export async function getDashboard(
         fixtureLabel: isFixture ? "ILLUSTRATIVE FIXTURE" : null,
       };
     }),
-    ...ledger.map((l): DashboardTransaction => {
+    // Usage is shown as ONE line per day per package (summed), not a row per minute.
+    ...usageSummaries(ledger.filter((l) => l.entry_type === "debit_time" || l.entry_type === "debit_data"), fixtureAccount),
+    ...ledger.filter((l) => l.entry_type !== "debit_time" && l.entry_type !== "debit_data").map((l): DashboardTransaction => {
       const isFixture = fixtureAccount || (l.source_type === "paid" && l.pkg_code?.startsWith("FIXTURE-") === true);
       const what = l.source_type === "trial" ? "Free trial" : l.pkg_code ?? "Package";
       return {
@@ -278,6 +327,8 @@ export async function getDashboard(
     },
     status: { ...status, copyStatus: DRAFT_PLACEHOLDER_COPY },
     remainingMinutes: remainingSeconds === null ? null : toMinutes(remainingSeconds),
+    remainingSeconds,
+    online: openSessions > 0,
     remainingMinutesLabel: remainingSeconds === null ? "Not time-limited"
       : remainingSeconds === 0 ? "0 min" : formatDuration(remainingSeconds),
     remainingDataMb: remainingBytes === null ? null : toMb(remainingBytes),
