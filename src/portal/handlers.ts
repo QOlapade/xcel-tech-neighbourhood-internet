@@ -398,7 +398,7 @@ export async function handleConnect(request: Request, ctx: PortalContext): Promi
   });
   return json(200, {
     ok: true, newlyRegistered, deviceId: device.id, basis: limits.basis,
-    authUrl: cfg.authUrl, method: "POST", fields: browserAuthFields(c, login), expiresAt: login.expiresAt.toISOString(),
+    authUrl: cfg.authUrl, method: "POST", fields: browserAuthFields(c, login, cfg.authType), expiresAt: login.expiresAt.toISOString(),
   });
 }
 

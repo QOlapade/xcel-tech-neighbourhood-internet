@@ -15,23 +15,29 @@ export interface OmadaPortalConfig {
   enabled: boolean;
   /** e.g. https://192.168.0.103:8843/portal/radius/browserauth */
   authUrl: string | null;
+  /**
+   * Required "authType" form field (FAQ 2912): 2 = External RADIUS (our setup), 8 = Hotspot RADIUS.
+   * Without it newer controllers answer errorCode -41500 "Invalid authentication type".
+   */
+  authType: "2" | "8";
 }
 
 export function loadOmadaPortalConfig(env: Record<string, string | undefined> = process.env): OmadaPortalConfig {
   const raw = env.OMADA_PORTAL_AUTH_URL?.trim();
-  if (!raw) return { enabled: false, authUrl: null };
+  const authType = env.OMADA_PORTAL_AUTH_TYPE?.trim() === "8" ? "8" : "2";
+  if (!raw) return { enabled: false, authUrl: null, authType };
   let u: URL;
   try {
     u = new URL(raw);
   } catch {
     console.error("[omada] OMADA_PORTAL_AUTH_URL is not a URL; the portal hand-off is off");
-    return { enabled: false, authUrl: null };
+    return { enabled: false, authUrl: null, authType };
   }
   if (!/^https?:$/.test(u.protocol) || !/\/portal\/radius\/(browser)?auth$/.test(u.pathname)) {
     console.error("[omada] OMADA_PORTAL_AUTH_URL must be http(s)://<controller>:<port>/portal/radius/browserauth; the portal hand-off is off");
-    return { enabled: false, authUrl: null };
+    return { enabled: false, authUrl: null, authType };
   }
-  return { enabled: true, authUrl: u.toString() };
+  return { enabled: true, authUrl: u.toString(), authType };
 }
 
 /** The guest's details as Omada sent them (strings kept as sent, so the controller gets them back unchanged). */
@@ -81,8 +87,10 @@ export function parseOmadaContext(raw: unknown): OmadaParse {
 }
 
 /** Hidden form fields for /portal/radius/browserauth (names per TP-Link FAQ 2912). */
-export function browserAuthFields(c: OmadaClientContext, login: { username: string; password: string }): Record<string, string> {
-  const f: Record<string, string> = { clientMac: c.clientMac, username: login.username, password: login.password };
+export function browserAuthFields(
+  c: OmadaClientContext, login: { username: string; password: string }, authType: "2" | "8" = "2",
+): Record<string, string> {
+  const f: Record<string, string> = { clientMac: c.clientMac, username: login.username, password: login.password, authType };
   if (c.clientIp) f.clientIp = c.clientIp;
   if (c.apMac) f.apMac = c.apMac;
   if (c.gatewayMac) f.gatewayMac = c.gatewayMac;

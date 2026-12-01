@@ -77,7 +77,8 @@ describe("RADIUS_MODE=omada_live configuration", () => {
   });
 
   it("the Omada auth URL must be a /portal/radius/browserauth URL", () => {
-    assert.deepEqual(loadOmadaPortalConfig({}), { enabled: false, authUrl: null });
+    assert.deepEqual(loadOmadaPortalConfig({}), { enabled: false, authUrl: null, authType: "2" });
+    assert.equal(loadOmadaPortalConfig({ OMADA_PORTAL_AUTH_URL: AUTH_URL, OMADA_PORTAL_AUTH_TYPE: "8" }).authType, "8");
     assert.equal(loadOmadaPortalConfig({ OMADA_PORTAL_AUTH_URL: AUTH_URL }).authUrl, AUTH_URL);
     assert.equal(loadOmadaPortalConfig({ OMADA_PORTAL_AUTH_URL: "https://192.168.0.103:8843/somewhere" }).enabled, false);
     assert.equal(loadOmadaPortalConfig({ OMADA_PORTAL_AUTH_URL: "javascript:alert(1)" }).enabled, false);
@@ -91,7 +92,8 @@ describe("RADIUS_MODE=omada_live configuration", () => {
     assert.equal(p.context.mac, "02:aa:bb:cc:dd:01");
     const f = browserAuthFields(p.context, { username: "xt-0123456789abcdef", password: "pw" });
     assert.deepEqual(Object.keys(f).sort(),
-      ["apMac", "clientIp", "clientMac", "gatewayMac", "originUrl", "password", "radioId", "ssidName", "username", "vid"]);
+      ["apMac", "authType", "clientIp", "clientMac", "gatewayMac", "originUrl", "password", "radioId", "ssidName", "username", "vid"]);
+    assert.equal(f.authType, "2", "External RADIUS");
     assert.ok(!("target" in f) && !("scheme" in f));
     assert.equal(parseOmadaContext({}).ok, false);
     assert.equal(parseOmadaContext({ clientMac: "not-a-mac" }).ok, false);
@@ -177,6 +179,7 @@ describe("/portal connect hand-off", () => {
     assert.equal(r.body.basis, "trial_starts_on_connect");
     assert.equal(r.body.fields.clientMac, mac.toUpperCase().replace(/:/g, "-"));
     assert.match(r.body.fields.username, /^xt-/);
+    assert.equal(r.body.fields.authType, "2", "controller needs authType (else -41500 Invalid authentication type)");
     assert.ok(r.body.fields.password.length >= 20);
     const again = await connect(cookie, mac);
     assert.equal(again.body.newlyRegistered, false, "the same phone is not registered twice");
