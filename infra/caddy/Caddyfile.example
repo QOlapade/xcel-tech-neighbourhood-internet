@@ -1,0 +1,37 @@
+# Caddy in front of Xcel Tech Neighbourhood Internet (example — copy the blocks you need into
+# /etc/caddy/Caddyfile, change the names / IP ranges, then `sudo systemctl reload caddy`).
+#
+# The app listens on 127.0.0.1:3000 only (see the systemd unit in the README), so the ONLY way
+# in is through Caddy. Two sites:
+#   1. the customer portal  — reachable by customers (later: the guest Wi-Fi / Omada portal URL)
+#   2. the admin console    — reachable from your home / management LAN only
+# The customer site never serves /admin, /api/admin or the internal RADIUS bridge.
+
+# ---- 1. Customer portal -----------------------------------------------------------------
+# With a real domain pointing at your public IP, Caddy gets a Let's Encrypt certificate itself:
+#   wifi.example.com {
+# On the LAN only (no domain yet), use the server's LAN address with Caddy's own certificate:
+https://portal.xceltech.lan {
+	tls internal
+
+	@private path /admin /admin/* /api/admin /api/admin/* /api/internal/*
+	respond @private 404
+
+	reverse_proxy 127.0.0.1:3000
+}
+
+# ---- 2. Admin console (LAN only) ----------------------------------------------------------
+https://admin.xceltech.lan {
+	tls internal
+
+	# Change to your home / management LAN range(s). Everyone else (guest VLAN, internet) gets 403.
+	@outsider not remote_ip 192.168.0.0/24 127.0.0.1/8
+	respond @outsider 403
+
+	reverse_proxy 127.0.0.1:3000
+}
+
+# *.xceltech.lan names need a local DNS entry (router / Omada DNS, or the hosts file on each
+# admin PC) pointing at the server's LAN IP. `tls internal` certificates are trusted once you
+# install Caddy's root CA on your devices (`caddy trust` on the server prints where it is);
+# until then the browser shows a warning you can click through on your own LAN.

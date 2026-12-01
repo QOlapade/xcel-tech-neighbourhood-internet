@@ -22,6 +22,9 @@ export PGLITE_DATA_DIR="$SMOKE_DB/pglite"
 export OTP_DEV_STUB_EXPOSE_CODE=1
 export PORTAL_INSECURE_COOKIES=1
 export DEV_FIXTURE_VIEWER=1
+# The legacy phone + OTP walkthroughs below need the old routes switched on for the smoke run.
+export PHONE_OTP_ENABLED=1
+export BANK_TRANSFER_BANK_NAME="Smoke Test Bank" BANK_TRANSFER_ACCOUNT_NUMBER="0000000000" BANK_TRANSFER_ACCOUNT_NAME="Smoke Test"
 CUSTOMER_SESSION_SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
 export CUSTOMER_SESSION_SECRET
 unset DATABASE_URL
@@ -129,6 +132,19 @@ if grep -rEl 'RADIUS_SHARED_SECRET|RADIUS_COA_SECRET|RADIUS_BRIDGE_TOKEN' .next/
 else
   echo ".next/static: no RADIUS secret names"
 fi
+echo "--- e-mail + password sign-up / sign-in over HTTP ---"
+JAR="$SMOKE_DB/cookies"
+SMOKE_EMAIL="smoke-$RANDOM@example.com"
+expect_code "POST /api/portal/signup" 201 -c "$JAR" -X POST -H 'content-type: application/json' \
+  -d "{\"email\":\"$SMOKE_EMAIL\",\"password\":\"smoke-pass-123\",\"displayName\":\"Smoke\"}" "http://localhost:$PORT/api/portal/signup"
+expect_code "POST /api/portal/login (wrong password)" 401 -X POST -H 'content-type: application/json' \
+  -d "{\"email\":\"$SMOKE_EMAIL\",\"password\":\"wrong-pass\"}" "http://localhost:$PORT/api/portal/login"
+expect_code "POST /api/portal/login" 200 -c "$JAR" -X POST -H 'content-type: application/json' \
+  -d "{\"email\":\"$SMOKE_EMAIL\",\"password\":\"smoke-pass-123\"}" "http://localhost:$PORT/api/portal/login"
+expect_code "GET /api/payments/bank-transfer (signed in)" 200 -b "$JAR" "http://localhost:$PORT/api/payments/bank-transfer"
+expect_code "GET /api/payments/bank-transfer (signed out)" 401 "http://localhost:$PORT/api/payments/bank-transfer"
+expect_code "POST /api/admin/payments/:id/confirm-transfer (no admin)" 401 -X POST -H 'content-type: application/json' \
+  -H "origin: http://localhost:$PORT" -d '{}' "http://localhost:$PORT/api/admin/payments/00000000-0000-4000-8000-000000000000/confirm-transfer"
 echo "--- portal walkthrough over HTTP (next start, throwaway PGlite dir) ---"
 node scripts/walkthrough-p2-dev-03.ts --url "http://localhost:$PORT" || status=1
 echo "--- dashboard + package catalogue walkthrough over HTTP ---"

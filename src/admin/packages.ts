@@ -1,10 +1,11 @@
 // Package management (P2-DEV-07): list, create and edit package rows and their prices.
 //
-// Guardrails (prices and tariffs are Quadri's decision D9; the live-payments gate is closed):
-//  * The admin console can create and price DRAFT packages and retire / re-activate them.
-//    It can NOT approve a tariff or make any package sellable: approval_status 'approved' and
-//    is_sellable = true are refused (403 tariff_approval_gate_closed). Draft prices are shown
-//    as "DRAFT PRICE — NOT APPROVED" everywhere and checkout stays closed regardless.
+// Guardrails (prices and tariffs are Quadri's decision D9):
+//  * Any admin can create and price DRAFT packages and retire / re-activate them.
+//  * Only the OWNER role can approve a tariff and put it on sale (approval_status 'approved',
+//    is_sellable = true), or edit a package that is already approved. Everyone else gets
+//    403 tariff_approval_gate_closed. A sellable package needs a price (DB constraint).
+//    Customers can then buy it by bank transfer (src/payments/bank-transfer.ts).
 //  * Seeded ILLUSTRATIVE FIXTURE rows (approval_status 'fixture') stay fixtures: their status
 //    and sellability cannot change and they can never be given a price. Codes starting with
 //    FIXTURE- are reserved for the seed.
@@ -15,9 +16,10 @@ import type { Package, PackageRule, PackageType } from "../db/types.ts";
 import { formatData, formatDuration, formatNaira } from "../customer/format.ts";
 import { adminAudit } from "./audit.ts";
 import { AdminInputError } from "./http.ts";
+import type { AdminRole } from "./types.ts";
 
 export const TARIFF_GATE_NOTE =
-  "Approving a tariff or making a package sellable is Quadri's decision (D9) and the live-payments gate is closed. Admin can only create, price and retire DRAFT packages.";
+  "Only the owner account can approve a price and put a package on sale. Other admins can create, price and retire DRAFT packages.";
 
 export function priceSourceLabel(p: Pick<Package, "approval_status" | "is_sellable" | "price_minor">): string {
   if (p.approval_status === "fixture") return "ILLUSTRATIVE FIXTURE";
@@ -38,13 +40,14 @@ export function toAdminPackage(p: Package, rules: PackageRule[] = []) {
     dataAllowanceBytes: p.data_allowance_bytes, dataLabel: p.data_allowance_bytes === null ? "—" : formatData(p.data_allowance_bytes),
     validitySeconds: p.validity_seconds, validityLabel: formatDuration(p.validity_seconds),
     priceMinor: p.price_minor, currency: p.currency,
-    priceLabel: p.price_minor === null ? "Price not set (D9)" : `${formatNaira(p.price_minor, p.currency)} (draft)`,
+    priceLabel: p.price_minor === null ? "Price not set (D9)"
+      : `${formatNaira(p.price_minor, p.currency)}${p.approval_status === "approved" && p.is_sellable ? "" : " (draft)"}`,
     priceSource: priceSourceLabel(p),
     approvalStatus: p.approval_status, isSellable: p.is_sellable, active: p.approval_status !== "retired",
     isIllustrativeFixture: p.approval_status === "fixture",
     notes: p.notes,
     bandwidthDownKbps: rule("bandwidth_down_kbps"), bandwidthUpKbps: rule("bandwidth_up_kbps"),
-    checkoutOpen: false as const,
+    checkoutOpen: p.approval_status === "approved" && p.is_sellable,
   };
 }
 export type AdminPackage = ReturnType<typeof toAdminPackage>;
@@ -79,8 +82,15 @@ function text(body: Record<string, unknown>, key: string, max: number): string |
   return v.trim();
 }
 
-function refuseGate(body: Record<string, unknown>) {
-  if (body.isSellable === true || body.approvalStatus === "approved") {
+/** The console form sends "true" / "false" from a select; the API also takes real booleans. */
+function normalizeSellable(body: Record<string, unknown>) {
+  if (body.isSellable === "true") body.isSellable = true;
+  else if (body.isSellable === "false") body.isSellable = false;
+}
+
+function refuseGate(body: Record<string, unknown>, role: AdminRole) {
+  normalizeSellable(body);
+  if ((body.isSellable === true || body.approvalStatus === "approved") && role !== "owner") {
     throw new AdminInputError("tariff_approval_gate_closed", TARIFF_GATE_NOTE, 403);
   }
   if ("currency" in body && body.currency !== "NGN") throw new AdminInputError("invalid_field", "currency must be NGN");
@@ -108,8 +118,10 @@ function rethrowPg(err: unknown): never {
   throw err;
 }
 
-export async function createPackage(db: Db, adminUserId: string, body: Record<string, unknown>): Promise<AdminPackage> {
-  refuseGate(body);
+export async function createPackage(
+  db: Db, adminUserId: string, body: Record<string, unknown>, role: AdminRole = "admin",
+): Promise<AdminPackage> {
+  refuseGate(body, role);
   const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
   if (!/^[A-Z0-9][A-Z0-9-]{2,39}$/.test(code)) throw new AdminInputError("invalid_code", "code must be 3-40 characters: A-Z, 0-9 and '-'");
   if (code.startsWith("FIXTURE-")) throw new AdminInputError("reserved_code", "FIXTURE- codes are reserved for the illustrative seed");
@@ -123,8 +135,10 @@ export async function createPackage(db: Db, adminUserId: string, body: Record<st
   if (!validity) throw new AdminInputError("invalid_field", '"validitySeconds" is required');
   const price = posInt(body, "priceMinor", 100_000_000) ?? null;
   const status = body.approvalStatus === undefined || body.approvalStatus === "draft" ? "draft"
-    : body.approvalStatus === "retired" ? "retired" : null;
-  if (!status) throw new AdminInputError("invalid_field", '"approvalStatus" must be draft or retired');
+    : body.approvalStatus === "retired" ? "retired" : body.approvalStatus === "approved" ? "approved" : null;
+  if (!status) throw new AdminInputError("invalid_field", '"approvalStatus" must be draft, approved or retired');
+  const sellable = status === "approved" && body.isSellable === true;
+  if (sellable && price === null) throw new AdminInputError("price_required", "set a price before putting a package on sale");
   checkShape(type, time, data);
   const notes = text(body, "notes", 500) ?? null;
   return db.transaction(async (tx) => {
@@ -133,8 +147,8 @@ export async function createPackage(db: Db, adminUserId: string, body: Record<st
       [created] = await tx.query<Package>(
         `INSERT INTO packages (code, name, package_type, time_allowance_seconds, data_allowance_bytes, validity_seconds,
                                price_minor, currency, approval_status, is_sellable, notes)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'NGN', $8, false, $9) RETURNING *`,
-        [code, name, type, time, data, validity, price, status, notes]);
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'NGN', $8, $9, $10) RETURNING *`,
+        [code, name, type, time, data, validity, price, status, sellable, notes]);
     } catch (err) {
       rethrowPg(err);
     }
@@ -144,13 +158,18 @@ export async function createPackage(db: Db, adminUserId: string, body: Record<st
   });
 }
 
-export async function updatePackage(db: Db, adminUserId: string, packageId: string, body: Record<string, unknown>): Promise<AdminPackage> {
-  refuseGate(body);
+export async function updatePackage(
+  db: Db, adminUserId: string, packageId: string, body: Record<string, unknown>, role: AdminRole = "admin",
+): Promise<AdminPackage> {
+  refuseGate(body, role);
   if ("code" in body) throw new AdminInputError("immutable_field", "package codes cannot be changed");
   return db.transaction(async (tx) => {
     const [before] = await tx.query<Package>("SELECT * FROM packages WHERE id = $1 FOR UPDATE", [packageId]);
     if (!before) throw new AdminInputError("package_not_found", "package not found", 404);
     const fixture = before.approval_status === "fixture";
+    if (before.approval_status === "approved" && role !== "owner") {
+      throw new AdminInputError("tariff_approval_gate_closed", "only the owner account can change an approved package", 403);
+    }
     const name = text(body, "name", 120);
     if (name === null || name === "") throw new AdminInputError("invalid_field", '"name" cannot be empty');
     const type = (body.packageType ?? before.package_type) as PackageType;
@@ -170,24 +189,28 @@ export async function updatePackage(db: Db, adminUserId: string, packageId: stri
       const requested = body.approvalStatus ?? (wantActive ? "draft" : "retired");
       if (fixture) {
         if (requested !== "fixture") throw new AdminInputError("fixture_locked", "seeded ILLUSTRATIVE FIXTURE packages stay fixtures (not sellable, no price)", 403);
-      } else if (requested === "draft" || requested === "retired") {
+      } else if (requested === "draft" || requested === "retired" || requested === "approved") {
         status = requested;
       } else {
-        throw new AdminInputError("invalid_field", '"approvalStatus" must be draft or retired');
+        throw new AdminInputError("invalid_field", '"approvalStatus" must be draft, approved or retired');
       }
     }
     if (fixture && priceIn !== undefined && priceIn !== null) {
       throw new AdminInputError("fixture_locked", "seeded ILLUSTRATIVE FIXTURE packages can never be given a price (D9)", 403);
     }
     const notes = text(body, "notes", 500);
+    const price = priceIn === undefined ? before.price_minor : priceIn;
+    let sellable = body.isSellable === undefined ? before.is_sellable : body.isSellable === true;
+    if (status !== "approved") sellable = false;
+    if (sellable && price === null) throw new AdminInputError("price_required", "set a price before putting a package on sale");
     let after: Package;
     try {
       [after] = await tx.query<Package>(
         `UPDATE packages SET name = $2, package_type = $3, time_allowance_seconds = $4, data_allowance_bytes = $5,
-                validity_seconds = $6, price_minor = $7, approval_status = $8, notes = $9
+                validity_seconds = $6, price_minor = $7, approval_status = $8, notes = $9, is_sellable = $10
           WHERE id = $1 RETURNING *`,
         [before.id, name ?? before.name, type, time, data, validityIn ?? before.validity_seconds,
-          priceIn === undefined ? before.price_minor : priceIn, status, notes === undefined ? before.notes : notes]);
+          price, status, notes === undefined ? before.notes : notes, sellable]);
     } catch (err) {
       rethrowPg(err);
     }

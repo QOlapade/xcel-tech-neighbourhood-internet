@@ -10,23 +10,27 @@ import { formatWat } from "../customer/format.ts";
 import { adminAudit } from "./audit.ts";
 import type { DisconnectHook, DisconnectRequest, DisconnectResult } from "./disconnect-hook.ts";
 import { AdminInputError } from "./http.ts";
+import { normalizeMac } from "../portal/mac.ts";
+import { accountLabel } from "../portal/phone.ts";
+import { generateTemporaryPassword, hashCustomerPassword } from "../portal/password.ts";
 
 export async function listCustomers(db: Queryable, opts: { status?: string | null; q?: string | null } = {}) {
   const rows = await db.query<{
-    id: string; phone_e164: string; display_name: string | null; account_status: string; trial_status: string;
+    id: string; phone_e164: string | null; email: string | null; display_name: string | null; account_status: string; trial_status: string;
     trial_cycle_count: number; created_at: Date; devices: number; active_entitlements: number; open_sessions: number;
   }>(
-    `SELECT c.id, c.phone_e164, c.display_name, c.account_status, c.trial_status, c.trial_cycle_count, c.created_at,
+    `SELECT c.id, c.phone_e164, c.email, c.display_name, c.account_status, c.trial_status, c.trial_cycle_count, c.created_at,
             (SELECT count(*)::int FROM registered_devices d WHERE d.customer_id = c.id AND d.status = 'active') AS devices,
             (SELECT count(*)::int FROM entitlements e WHERE e.customer_id = c.id AND e.status = 'active') AS active_entitlements,
             (SELECT count(*)::int FROM radius_sessions s WHERE s.customer_id = c.id AND s.status <> 'stopped') AS open_sessions
        FROM customers c
       WHERE ($1::text IS NULL OR c.account_status = $1)
-        AND ($2::text IS NULL OR c.phone_e164 LIKE '%' || $2 || '%' OR c.display_name ILIKE '%' || $2 || '%')
-      ORDER BY c.created_at, c.phone_e164
+        AND ($2::text IS NULL OR c.phone_e164 LIKE '%' || $2 || '%' OR c.display_name ILIKE '%' || $2 || '%'
+             OR c.email ILIKE '%' || $2 || '%')
+      ORDER BY c.created_at, c.email NULLS LAST, c.phone_e164
       LIMIT 500`, [opts.status || null, opts.q || null]);
   return rows.map((r) => ({
-    id: r.id, phoneE164: r.phone_e164, displayName: r.display_name, accountStatus: r.account_status,
+    id: r.id, phoneE164: r.phone_e164, email: r.email, label: accountLabel(r), displayName: r.display_name, accountStatus: r.account_status,
     trialStatus: r.trial_status, trialCycleCount: r.trial_cycle_count, registeredDevices: r.devices,
     activeEntitlements: r.active_entitlements, openSessions: r.open_sessions, createdAtWat: formatWat(r.created_at),
   }));
@@ -37,6 +41,9 @@ export async function inspectCustomer(db: Queryable, customerId: string) {
   if (!c) return null;
   const devices = await db.query<RegisteredDevice>(
     "SELECT * FROM registered_devices WHERE customer_id = $1 ORDER BY status = 'active' DESC, slot, registered_at", [customerId]);
+  const bindings = await db.query<{ mac_address: string; customer_id: string; released_at: Date | null }>(
+    `SELECT mac_address::text AS mac_address, customer_id, released_at FROM device_mac_bindings
+      WHERE mac_address IN (SELECT mac_address FROM registered_devices WHERE customer_id = $1)`, [customerId]);
   const entitlements = await db.query<Entitlement & { package_code: string | null; package_name: string | null }>(
     `SELECT e.*, p.code AS package_code, p.name AS package_name FROM entitlements e LEFT JOIN packages p ON p.id = e.package_id
       WHERE e.customer_id = $1 ORDER BY e.status = 'active' DESC, e.created_at DESC LIMIT 20`, [customerId]);
@@ -50,12 +57,14 @@ export async function inspectCustomer(db: Queryable, customerId: string) {
     "SELECT * FROM device_events WHERE customer_id = $1 ORDER BY occurred_at DESC, id DESC LIMIT 10", [customerId]);
   return {
     customer: {
-      id: c.id, phoneE164: c.phone_e164, displayName: c.display_name, accountStatus: c.account_status,
+      id: c.id, phoneE164: c.phone_e164, email: c.email, label: accountLabel(c), hasPassword: c.password_hash !== null,
+      displayName: c.display_name, accountStatus: c.account_status,
       trialStatus: c.trial_status, trialCycleCount: c.trial_cycle_count, phoneVerifiedAtWat: c.phone_verified_at ? formatWat(c.phone_verified_at) : null,
       createdAtWat: formatWat(c.created_at),
     },
     devices: devices.map((d) => ({
       id: d.id, slot: d.slot, label: d.label, macAddress: d.mac_address, status: d.status,
+      lockedToThisAccount: bindings.some((b) => b.mac_address === d.mac_address && b.customer_id === c.id && !b.released_at),
       registeredAtWat: formatWat(d.registered_at), removedAtWat: d.removed_at ? formatWat(d.removed_at) : null,
     })),
     activeDeviceCount: devices.filter((d) => d.status === "active").length,
@@ -166,4 +175,67 @@ export async function requestCustomerDisconnect(
     });
     return { customerId: customer.id, activeSessionIds: ids, ...result };
   });
+}
+
+/**
+ * Forgotten password: sets a one-time temporary password and returns it ONCE so the admin can
+ * pass it to the customer (no e-mail is sent). The customer should change it on /portal.
+ */
+export async function resetCustomerPassword(db: Db, adminUserId: string, customerId: string, reason: string) {
+  return db.transaction(async (tx) => {
+    const c = await lockCustomer(tx, customerId).catch(() => null);
+    if (!c) return null;
+    if (!c.email) throw new AdminInputError("no_email", "this is a phone-only account; it has no e-mail login to reset", 409);
+    const temporaryPassword = generateTemporaryPassword();
+    await tx.query("UPDATE customers SET password_hash = $2, password_set_at = now() WHERE id = $1",
+      [c.id, hashCustomerPassword(temporaryPassword)]);
+    await adminAudit(tx, { adminUserId, action: "admin.customer_password_reset", entityType: "customers", entityId: c.id,
+      after: { email: c.email, reason, password_logged: false } });
+    return { customerId: c.id, email: c.email, temporaryPassword };
+  });
+}
+
+// ---- device ownership (0012) -------------------------------------------------------------
+
+/**
+ * A MAC belongs to the first account that registered it. Releasing frees it so the NEXT
+ * account to register it owns it (e.g. the phone was sold). Refused while the device is still
+ * active on its owner: remove it from that customer first.
+ */
+export async function releaseDeviceMac(db: Db, adminUserId: string, rawMac: unknown, reason: string) {
+  const mac = normalizeMac(rawMac);
+  if (!mac.ok) throw new AdminInputError("invalid_mac", mac.message);
+  return db.transaction(async (tx) => {
+    const [b] = await tx.query<{ customer_id: string; released_at: Date | null }>(
+      "SELECT customer_id, released_at FROM device_mac_bindings WHERE mac_address = $1 FOR UPDATE", [mac.mac]);
+    if (!b) throw new AdminInputError("mac_not_bound", "no account owns this MAC; any account can register it", 404);
+    if (b.released_at) throw new AdminInputError("already_released", "this MAC is already released", 409);
+    const [active] = await tx.query("SELECT 1 FROM registered_devices WHERE mac_address = $1 AND status = 'active'", [mac.mac]);
+    if (active) {
+      throw new AdminInputError("device_still_active", "remove this device from its current customer first, then release it", 409);
+    }
+    await tx.query(
+      `UPDATE device_mac_bindings SET released_at = now(), released_by_admin_id = $2, release_reason = $3 WHERE mac_address = $1`,
+      [mac.mac, adminUserId, reason]);
+    await adminAudit(tx, { adminUserId, action: "admin.device_mac_released", entityType: "customers", entityId: b.customer_id,
+      before: { mac_address: mac.mac, owner_customer_id: b.customer_id }, after: { released: true, reason } });
+    return { macAddress: mac.mac, previousOwnerCustomerId: b.customer_id, released: true };
+  });
+}
+
+/** Recent attempts to register a device that belongs to another account (possible trial abuse). */
+export async function listForeignDeviceAttempts(db: Queryable, limit = 20) {
+  const rows = await db.query<{ id: number; entity_id: string; after_state: { mac_address?: string; owner_customer_id?: string }; occurred_at: Date;
+    tried_by: string | null; owner: string | null }>(
+    `SELECT a.id, a.entity_id, a.after_state, a.occurred_at,
+            COALESCE(t.email, t.phone_e164) AS tried_by, COALESCE(o.email, o.phone_e164) AS owner
+       FROM audit_logs a
+       LEFT JOIN customers t ON t.id::text = a.entity_id
+       LEFT JOIN customers o ON o.id::text = a.after_state->>'owner_customer_id'
+      WHERE a.action = 'device.mac_bound_to_other_account'
+      ORDER BY a.occurred_at DESC, a.id DESC LIMIT $1`, [limit]);
+  return rows.map((r) => ({
+    id: r.id, customerId: r.entity_id, triedBy: r.tried_by, macAddress: r.after_state?.mac_address ?? null,
+    ownerCustomerId: r.after_state?.owner_customer_id ?? null, owner: r.owner, occurredAtWat: formatWat(r.occurred_at),
+  }));
 }

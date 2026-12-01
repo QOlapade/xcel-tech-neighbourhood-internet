@@ -16,7 +16,7 @@ import type { Queryable } from "../db/client.ts";
 import { formatData, formatNaira } from "../customer/format.ts";
 import { BYTES_PER_GB, BYTES_PER_MB } from "../engine/units.ts";
 
-export const REVENUE_LABEL = "TEST / FIXTURE PAYMENTS ONLY — LIVE PAYMENTS CLOSED";
+export const REVENUE_LABEL = "CONFIRMED BANK TRANSFERS + TEST PAYMENTS — CARD PAYMENTS (PAYSTACK) CLOSED";
 export const WAT_OFFSET_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 

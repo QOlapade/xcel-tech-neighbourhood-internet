@@ -9,7 +9,7 @@ import { Fragment } from "react";
 import { listAuditLogs } from "@/admin/audit.ts";
 import { resolveAdminToken } from "@/admin/auth.ts";
 import { getAdminContext } from "@/admin/context.ts";
-import { inspectCustomer, listCustomers } from "@/admin/customers.ts";
+import { inspectCustomer, listCustomers, listForeignDeviceAttempts } from "@/admin/customers.ts";
 import { getOverview, getUsageReport, REVENUE_LABEL } from "@/admin/figures.ts";
 import { maybeSeedDevFixtures } from "@/admin/handlers.ts";
 import { MFA_OPEN_DECISION_NOTE } from "@/admin/mfa-hook.ts";
@@ -128,17 +128,18 @@ async function CustomersTab({ customerId, session }: { customerId: string | null
   const customers = await listCustomers(ctx.db);
   const detail = customerId ? await inspectCustomer(ctx.db, customerId) : null;
   const mayAct = can(session.admin.role, "customers");
+  const foreignAttempts = await listForeignDeviceAttempts(ctx.db, 10);
   return (
     <>
       <h1>Customers</h1>
       <p className="xa-lead">{n(customers.length)} recorded account(s). Select one to inspect, suspend, remove a device or request a disconnect.</p>
       <section className="xa-card xa-scroll">
         <table className="xa-table" data-testid="customers-table">
-          <thead><tr><th>Phone</th><th>Name</th><th>Account</th><th>Trial / access</th><th className="num">Devices</th><th className="num">Active grants</th><th className="num">Open sessions</th><th /></tr></thead>
+          <thead><tr><th>Login (e-mail / phone)</th><th>Name</th><th>Account</th><th>Trial / access</th><th className="num">Devices</th><th className="num">Active grants</th><th className="num">Open sessions</th><th /></tr></thead>
           <tbody>
             {customers.map((c) => (
               <tr key={c.id}>
-                <td className="mono">{c.phoneE164}</td><td>{c.displayName ?? "—"}</td>
+                <td className="mono">{c.label}{c.email && c.phoneE164 ? <small> · {c.phoneE164}</small> : null}</td><td>{c.displayName ?? "—"}</td>
                 <td><span className={`xa-badge ${c.accountStatus === "active" ? "xa-badge-ok" : "xa-badge-warn"}`}>{c.accountStatus}</span></td>
                 <td>{c.trialStatus.replace(/_/g, " ")}</td><td className="num">{c.registeredDevices} / 2</td>
                 <td className="num">{c.activeEntitlements}</td><td className="num">{c.openSessions}</td>
@@ -148,14 +149,40 @@ async function CustomersTab({ customerId, session }: { customerId: string | null
           </tbody>
         </table>
       </section>
+      <section className="xa-card" data-testid="device-ownership">
+        <h2>Device ownership</h2>
+        <p className="xa-muted">Each device (MAC address) belongs to the first account that registered it and can never be added to another account. If a customer sold or gave away a device, remove it from their account below, then release its MAC here so the new owner can register it.</p>
+        {foreignAttempts.length > 0 && (
+          <table className="xa-table" data-testid="foreign-device-attempts">
+            <thead><tr><th>When</th><th>Account that tried</th><th>MAC</th><th>Belongs to</th></tr></thead>
+            <tbody>
+              {foreignAttempts.map((a) => (
+                <tr key={a.id}>
+                  <td>{a.occurredAtWat}</td>
+                  <td><Link href={`/admin?tab=customers&customer=${a.customerId}`}>{a.triedBy ?? a.customerId.slice(0, 8)}</Link></td>
+                  <td className="mono">{a.macAddress}</td>
+                  <td>{a.ownerCustomerId ? <Link href={`/admin?tab=customers&customer=${a.ownerCustomerId}`}>{a.owner ?? a.ownerCustomerId.slice(0, 8)}</Link> : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {mayAct && (
+          <ActionForm endpoint="/api/admin/devices/release" method="POST" submitLabel="Release MAC" ghost fields={[
+            { name: "macAddress", label: "Device MAC", type: "text", required: true, placeholder: "02:AB:CD:12:34:56" },
+            { name: "reason", label: "Reason (audited)", type: "text", required: true, placeholder: "Phone sold to a neighbour" },
+          ]} confirm="Release this MAC? The next account that registers it will own it." />
+        )}
+      </section>
       {detail && (
         <section className="xa-card" data-testid="customer-detail">
-          <h2>{detail.customer.displayName ?? detail.customer.phoneE164} <span className="mono">{detail.customer.phoneE164}</span></h2>
+          <h2>{detail.customer.displayName ?? detail.customer.label} <span className="mono">{detail.customer.label}</span></h2>
           <div className="xa-grid2">
             <dl className="xa-dl">
               <dt>Account</dt><dd>{detail.customer.accountStatus}</dd>
               <dt>Trial / access</dt><dd>{detail.customer.trialStatus.replace(/_/g, " ")} · trial cycles {detail.customer.trialCycleCount}</dd>
-              <dt>Verified</dt><dd>{detail.customer.phoneVerifiedAtWat ?? "not verified"}</dd>
+              <dt>E-mail</dt><dd>{detail.customer.email ?? "— (phone-only account)"}</dd>
+              <dt>Phone</dt><dd>{detail.customer.phoneE164 ?? "—"}{detail.customer.phoneVerifiedAtWat ? ` (verified ${detail.customer.phoneVerifiedAtWat})` : ""}</dd>
               <dt>Devices</dt><dd>{detail.activeDeviceCount} / 2 active</dd>
               <dt>Open sessions</dt><dd>{detail.openSessions.length}</dd>
             </dl>
@@ -172,6 +199,15 @@ async function CustomersTab({ customerId, session }: { customerId: string | null
                 <ActionForm endpoint={`/api/admin/customers/${detail.customer.id}/disconnect`} method="POST" submitLabel="Disconnect customer (stub)" ghost
                   fields={[{ name: "reason", label: "Disconnect reason (audited)", type: "text", required: true }]} />
                 <p className="xa-muted">Disconnect is a documented stub until P2-DEV-08: no RADIUS Disconnect-Request / CoA is sent.</p>
+                {detail.customer.email && (
+                  <>
+                    <div style={{ height: 10 }} />
+                    <ActionForm endpoint={`/api/admin/customers/${detail.customer.id}/reset-password`} method="POST"
+                      submitLabel="Reset password" ghost showResultKey="temporaryPassword" resultLabel="Temporary password (shown once — give it to the customer)"
+                      fields={[{ name: "reason", label: "Reason (audited)", type: "text", required: true, placeholder: "Customer forgot password" }]}
+                      confirm="Set a new temporary password for this customer? Their old password stops working." />
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -181,7 +217,7 @@ async function CustomersTab({ customerId, session }: { customerId: string | null
             <tbody>
               {detail.devices.map((d) => (
                 <tr key={d.id}>
-                  <td>{d.slot}</td><td>{d.label ?? "—"}</td><td className="mono">{d.macAddress}</td><td>{d.status}</td><td>{d.registeredAtWat}</td>
+                  <td>{d.slot}</td><td>{d.label ?? "—"}</td><td className="mono">{d.macAddress}{d.lockedToThisAccount ? <> <span className="xa-badge xa-badge-ok">locked to this account</span></> : null}</td><td>{d.status}</td><td>{d.registeredAtWat}</td>
                   <td>{mayAct && d.status === "active" && (
                     <ActionForm endpoint={`/api/admin/customers/${detail.customer.id}/devices/${d.id}`} method="DELETE" submitLabel="Remove" small ghost
                       fixed={{ reason: "Removed by admin from the operations console" }} confirm="Remove this device? The slot is freed and the removal is audited." />
@@ -203,7 +239,7 @@ async function CustomersTab({ customerId, session }: { customerId: string | null
               ))}
             </tbody>
           </table>
-          <h2 style={{ marginTop: 12 }}>Recent payments <TestBadge /></h2>
+          <h2 style={{ marginTop: 12 }}>Recent payments</h2>
           <table className="xa-table">
             <thead><tr><th>Reference</th><th>Kind</th><th>Package</th><th>Status</th><th className="num">Amount</th><th>Created</th></tr></thead>
             <tbody>
@@ -224,11 +260,18 @@ async function PackagesTab({ editId, session }: { editId: string | null; session
   const pkgs = await listAdminPackages(ctx.db);
   const edit = editId ? pkgs.find((p) => p.id === editId) ?? null : null;
   const mayAct = can(session.admin.role, "packages");
+  const isOwner = session.admin.role === "owner";
+  const statusOptions = [
+    { value: "draft", label: "Draft (not on sale)" },
+    ...(isOwner ? [{ value: "approved", label: "Approved (price final)" }] : []),
+    { value: "retired", label: "Retired (hidden)" },
+  ];
+  const sellOptions = [{ value: "false", label: "No — not for sale" }, { value: "true", label: "Yes — customers can buy it" }];
   const typeOptions = [{ value: "time", label: "Time" }, { value: "data", label: "Data" }, { value: "combined", label: "Combined (whichever first)" }];
   return (
     <>
       <h1>Packages and pricing</h1>
-      <p className="xa-note"><strong>Checkout stays closed.</strong> {TARIFF_GATE_NOTE}</p>
+      <p className="xa-note"><strong>Customers pay by bank transfer.</strong> {TARIFF_GATE_NOTE} To sell a package: set its price, choose <em>Approved</em> and <em>On sale: Yes</em>.</p>
       <section className="xa-card xa-scroll">
         <table className="xa-table" data-testid="packages-table">
           <thead><tr><th>Code</th><th>Name</th><th>Type</th><th>Time</th><th>Data</th><th>Validity</th><th>Price</th><th>Source</th><th>Status</th><th /></tr></thead>
@@ -245,7 +288,7 @@ async function PackagesTab({ editId, session }: { editId: string | null; session
           </tbody>
         </table>
       </section>
-      {mayAct && edit && (
+      {mayAct && edit && (edit.approvalStatus !== "approved" || isOwner) && (
         <section className="xa-card" data-testid="package-edit">
           <h2>Edit {edit.code} {edit.isIllustrativeFixture && <span className="xa-badge xa-badge-fixture">ILLUSTRATIVE FIXTURE — price locked</span>}</h2>
           <ActionForm endpoint={`/api/admin/packages/${edit.id}`} method="PATCH" submitLabel="Save changes" fields={[
@@ -254,9 +297,9 @@ async function PackagesTab({ editId, session }: { editId: string | null; session
             { name: "dataAllowanceBytes", label: "Data allowance (MB, decimal)", type: "number", scale: 1_000_000, defaultValue: edit.dataAllowanceBytes },
             { name: "validitySeconds", label: "Validity (hours)", type: "number", scale: 3600, required: true, defaultValue: edit.validitySeconds },
             ...(edit.isIllustrativeFixture ? [] : [
-              { name: "priceMinor", label: "Draft price (₦, not approved)", type: "number" as const, scale: 100, defaultValue: edit.priceMinor },
-              { name: "approvalStatus", label: "Status", type: "select" as const, defaultValue: edit.approvalStatus,
-                options: [{ value: "draft", label: "Draft (active)" }, { value: "retired", label: "Retired (hidden)" }] },
+              { name: "priceMinor", label: "Price (₦)", type: "number" as const, scale: 100, defaultValue: edit.priceMinor },
+              { name: "approvalStatus", label: "Status", type: "select" as const, defaultValue: edit.approvalStatus, options: statusOptions },
+              ...(isOwner ? [{ name: "isSellable", label: "On sale", type: "select" as const, defaultValue: String(edit.isSellable), options: sellOptions }] : []),
             ]),
             { name: "notes", label: "Notes", type: "textarea", defaultValue: edit.notes ?? "", wide: true },
           ]} />
@@ -264,15 +307,17 @@ async function PackagesTab({ editId, session }: { editId: string | null; session
       )}
       {mayAct && (
         <section className="xa-card" data-testid="package-create">
-          <h2>Create a draft package</h2>
-          <ActionForm endpoint="/api/admin/packages" method="POST" submitLabel="Create draft package" fields={[
+          <h2>Create a package</h2>
+          <ActionForm endpoint="/api/admin/packages" method="POST" submitLabel="Create package" fields={[
             { name: "code", label: "Code (A-Z, 0-9, -)", type: "text", required: true, placeholder: "DRAFT-WEEKLY" },
             { name: "name", label: "Name", type: "text", required: true },
             { name: "packageType", label: "Type", type: "select", options: typeOptions, defaultValue: "time" },
             { name: "timeAllowanceSeconds", label: "Time allowance (minutes)", type: "number", scale: 60 },
             { name: "dataAllowanceBytes", label: "Data allowance (MB, decimal)", type: "number", scale: 1_000_000 },
             { name: "validitySeconds", label: "Validity (hours)", type: "number", scale: 3600, required: true },
-            { name: "priceMinor", label: "Draft price (₦, not approved)", type: "number", scale: 100 },
+            { name: "priceMinor", label: "Price (₦)", type: "number", scale: 100 },
+            { name: "approvalStatus", label: "Status", type: "select", options: statusOptions, defaultValue: "draft" },
+            ...(isOwner ? [{ name: "isSellable", label: "On sale", type: "select" as const, options: sellOptions, defaultValue: "false" }] : []),
             { name: "notes", label: "Notes", type: "textarea", wide: true },
           ]} />
         </section>
@@ -288,8 +333,38 @@ async function PaymentsTab({ session }: { session: AdminSession }) {
   const resolutionOptions = RECONCILE_RESOLUTIONS.map((r) => ({ value: r, label: r.replace(/_/g, " ") }));
   return (
     <>
-      <h1>Payment reconciliation</h1>
-      <p className="xa-note"><strong>{REVENUE_LABEL}.</strong> Reconciling records a note in the audit log and never edits or credits a payment. A reversal is a new append-only row through the ledger; no provider refund API is called and a reversal never earns a trial (D7).</p>
+      <h1>Payments</h1>
+      <section className="xa-card xa-scroll" data-testid="bank-transfers">
+        <h2>Bank transfers waiting for you {data.pendingBankTransfers > 0 && <span className="xa-badge xa-badge-warn">{data.pendingBankTransfers}</span>}</h2>
+        <p className="xa-muted">Check your bank app for each reference and amount. <b>Confirm</b> credits the package immediately; <b>Reject</b> closes it with no access. Both are final and audited.</p>
+        {data.pendingBankTransfers === 0 ? <p className="xa-muted">Nothing waiting.</p> : (
+          <table className="xa-table">
+            <thead><tr><th>Reference</th><th>Customer</th><th>Package</th><th className="num">Expect</th><th>Requested</th><th>Confirm received</th><th>Reject</th></tr></thead>
+            <tbody>
+              {data.payments.filter((p) => p.bankTransfer?.awaitingDecision).map((p) => (
+                <tr key={p.id}>
+                  <td className="mono"><b>{p.reference}</b></td>
+                  <td>{p.customerName ?? ""} <span className="mono">{p.customerLabel}</span>{p.bankTransfer?.payerName ? <small><br />sender: {p.bankTransfer.payerName}</small> : null}</td>
+                  <td>{p.packageCode ?? "—"}</td><td className="num"><b>{p.amountLabel}</b></td><td>{p.createdAtWat}</td>
+                  <td>{mayAct && (
+                    <ActionForm endpoint={`/api/admin/payments/${p.id}/confirm-transfer`} method="POST" submitLabel="Confirm" small fields={[
+                      { name: "amountReceived", label: "Amount received (₦)", type: "text", required: true, defaultValue: String(p.amountMinor / 100) },
+                      { name: "note", label: "Note (audited)", type: "text", required: true, placeholder: "Seen in bank app, sender name" },
+                    ]} confirm={`Confirm you received ${p.amountLabel} with reference ${p.reference}? The package starts now.`} />
+                  )}</td>
+                  <td>{mayAct && (
+                    <ActionForm endpoint={`/api/admin/payments/${p.id}/reject-transfer`} method="POST" submitLabel="Reject" small ghost fields={[
+                      { name: "note", label: "Reason (customer sees it)", type: "text", required: true, placeholder: "No transfer received" },
+                    ]} confirm={`Reject ${p.reference}? Nothing is credited.`} />
+                  )}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+      <h2>Reconciliation</h2>
+      <p className="xa-note"><strong>{REVENUE_LABEL}.</strong> Reconciling records a note in the audit log and never edits or credits a payment. A reversal is a new append-only row through the ledger that revokes what is left of the package; no money is sent back automatically (refund a bank transfer yourself) and a reversal never earns a trial (D7).</p>
       <section className="xa-card xa-scroll">
         <h2>Flags from payment verification</h2>
         {data.flags.length === 0 ? <p className="xa-muted">No flagged payments recorded.</p> : (
@@ -321,7 +396,7 @@ async function PaymentsTab({ session }: { session: AdminSession }) {
           <tbody>
             {data.payments.map((p) => (
               <tr key={p.id}>
-                <td className="mono">{p.reference}</td><td className="mono">{p.phoneE164}</td><td>{p.kind}</td><td>{p.packageCode ?? "—"}</td>
+                <td className="mono">{p.reference}</td><td className="mono">{p.customerLabel}</td><td>{p.kind}</td><td>{p.packageCode ?? "—"}</td>
                 <td>{p.status}{p.openFlags ? <> <span className="xa-badge xa-badge-warn">flagged</span></> : null}{p.reversalId ? " · reversed" : ""}</td>
                 <td className="num">{p.amountLabel} <span className="xa-badge xa-badge-test">{p.provider} · {p.mode}</span></td>
                 <td>{p.settledAtWat ?? "—"}</td>

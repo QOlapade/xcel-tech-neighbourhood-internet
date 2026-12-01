@@ -30,10 +30,10 @@ describe("standard PostgreSQL driver (DATABASE_URL)", () => {
   it("applies migrations + seed and enforces the same rules through node-postgres", async () => {
     assert.equal(db.driver, "postgres");
     const applied = [...(await migrate(db)), ...(await seed(db))];
-    assert.equal(applied.length, 11);
+    assert.equal(applied.length, 13);
     const [{ n }] = await db.query<{ n: number }>(
       "SELECT count(*) AS n FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> 'schema_migrations'");
-    assert.equal(n, 20, "int8 is parsed as a number");
+    assert.equal(n, 22, "int8 is parsed as a number");
 
     const [c] = await db.query<{ id: string }>(
       "INSERT INTO customers (phone_e164, phone_verified_at) VALUES ('+2340009999999', now()) RETURNING id");

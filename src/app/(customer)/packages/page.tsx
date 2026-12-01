@@ -1,9 +1,10 @@
-// Package catalogue (P2-DEV-04). Server-rendered from the `packages` table. Every tariff
-// carries a visible price-source badge; with the seeded data every one is an ILLUSTRATIVE
-// FIXTURE, not live and not for sale. Checkout is disabled: live payments are closed.
+// Package catalogue. Server-rendered from the `packages` table. Every tariff carries a visible
+// price-source badge. APPROVED packages can be bought by bank transfer (confirmed by an admin);
+// illustrative fixtures and drafts (local dev only) stay closed.
 import type { Metadata } from "next";
 import { getCustomerContext } from "@/customer/context.ts";
 import { loadCatalogue } from "@/customer/handlers.ts";
+import { BankTransferButton, MyTransfers } from "./bank-transfer.tsx";
 
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Packages" };
@@ -20,13 +21,17 @@ export default async function PackagesPage() {
         <p>Time, data and combined packages. Both registered devices share one balance.</p>
       </section>
 
-      <section className="xt-card xt-notice" role="note" data-testid="catalogue-notice">
-        <strong>ILLUSTRATIVE FIXTURES · NOT LIVE · NOT FOR SALE</strong>
-        {catalogue.notice}
-      </section>
+      {!catalogue.allPricesApproved && catalogue.packages.length > 0 && (
+        <section className="xt-card xt-notice" role="note" data-testid="catalogue-notice">
+          <strong>ILLUSTRATIVE FIXTURES · NOT LIVE · NOT FOR SALE</strong>
+          {catalogue.notice}
+        </section>
+      )}
+
+      <MyTransfers />
 
       {catalogue.packages.length === 0 && (
-        <section className="xt-card"><p>No packages are configured.</p></section>
+        <section className="xt-card"><p>No packages are on sale yet. Please check back soon.</p></section>
       )}
 
       {catalogue.packages.map((p) => (
@@ -49,14 +54,22 @@ export default async function PackagesPage() {
           {!p.isOfficialOffer && (
             <p className="xt-pkg-note">Not live · not for sale · not an official Xcel Tech offer.</p>
           )}
-          <button type="button" className="xt-btn xt-btn-closed" disabled aria-disabled="true">
-            {p.checkout.buttonLabel}
-          </button>
-          <p className="xt-closed-note">Live payments are closed. No payment can be taken yet.</p>
+          {p.checkout.enabled ? (
+            <BankTransferButton packageId={p.id} packageName={p.name} />
+          ) : (
+            <>
+              <button type="button" className="xt-btn xt-btn-closed" disabled aria-disabled="true">
+                {p.checkout.buttonLabel}
+              </button>
+              <p className="xt-closed-note">Live payments are closed. No payment can be taken yet.</p>
+            </>
+          )}
         </article>
       ))}
 
-      <p className="xt-hint" style={{ textAlign: "center" }}>{catalogue.checkout.notice}</p>
+      <p className="xt-hint" style={{ textAlign: "center" }}>
+        {catalogue.onSaleCount > 0 ? "Pay by bank transfer. Your package starts once we confirm the money has arrived." : catalogue.checkout.notice}
+      </p>
     </>
   );
 }

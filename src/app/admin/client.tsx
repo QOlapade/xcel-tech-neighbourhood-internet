@@ -60,6 +60,8 @@ export type FieldSpec =
 export function ActionForm(props: {
   endpoint: string; method: "POST" | "PUT" | "PATCH" | "DELETE"; submitLabel: string; fields?: FieldSpec[];
   fixed?: Record<string, unknown>; nestAs?: string; confirm?: string; ghost?: boolean; small?: boolean; testId?: string;
+  /** Show this field of a successful response (e.g. a one-time temporary password) instead of "Saved.". */
+  showResultKey?: string; resultLabel?: string;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
@@ -81,6 +83,10 @@ export function ActionForm(props: {
     const r = await send(props.endpoint, props.method, props.nestAs ? { [props.nestAs]: [body] } : body);
     setBusy(false);
     if (r.status >= 200 && r.status < 300) {
+      if (props.showResultKey && r.data[props.showResultKey] !== undefined) {
+        setMsg({ err: false, text: `${props.resultLabel ?? props.showResultKey}: ${String(r.data[props.showResultKey])}` });
+        return; // keep it on screen; refreshing would clear it
+      }
       setMsg({ err: false, text: "Saved." });
       router.refresh();
     } else {

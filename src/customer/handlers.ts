@@ -48,7 +48,7 @@ export async function resolveDashboard(
   }
   if (!customerId) return { kind: "signed_out" };
   const [customer] = await ctx.db.query<Customer>(
-    "SELECT id FROM customers WHERE id = $1 AND account_status = 'active' AND phone_verified_at IS NOT NULL", [customerId]);
+    "SELECT id FROM customers WHERE id = $1 AND account_status = 'active' AND identity_verified_at IS NOT NULL", [customerId]);
   if (!customer) return { kind: "signed_out" };
   return { kind: "dashboard", view: await getDashboard(ctx.db, customer.id) };
 }
@@ -74,7 +74,7 @@ export async function handleDashboard(request: Request, ctx: CustomerContext): P
       return json(200, { ...result.view, fixtureViewer: fixtureViewer(ctx) });
     case "signed_out":
       return json(200, { ok: true, authenticated: false, source: null,
-        message: "Not signed in. Verify your number on /portal first.", fixtureViewer: fixtureViewer(ctx) });
+        message: "Not signed in. Sign in on /portal first.", fixtureViewer: fixtureViewer(ctx) });
     case "fixture_viewer_disabled":
       return json(403, { ok: false, error: "fixture_viewer_disabled",
         message: "The fixture viewer is only available in local development (DEV_FIXTURE_VIEWER=1 under NODE_ENV=production)." });
@@ -87,7 +87,8 @@ export async function handleDashboard(request: Request, ctx: CustomerContext): P
 /** Catalogue for the page and the API (seeds the illustrative fixtures first in local dev). */
 export async function loadCatalogue(ctx: CustomerContext): Promise<Catalogue> {
   if (ctx.devFixtures) await ensureCatalogueSeeded(ctx.db);
-  return getCatalogue(ctx.db);
+  // Real customers only see packages that are on sale; local dev also shows fixtures / drafts.
+  return getCatalogue(ctx.db, { onlyOnSale: !ctx.devFixtures });
 }
 
 // GET /api/packages

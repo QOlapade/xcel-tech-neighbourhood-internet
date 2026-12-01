@@ -95,7 +95,7 @@ async function main() {
   check("today's revenue (net minor units)", o.revenue.today.netMinor, await n(db,
     "SELECT (COALESCE(sum(amount_minor) FILTER (WHERE kind='charge'),0) - COALESCE(sum(amount_minor) FILTER (WHERE kind='reversal'),0))::bigint AS n FROM payment_transactions WHERE status='success' AND settled_at >= $1 AND settled_at < $2",
     [o.today.startUtc, o.today.endUtc]));
-  check("revenue label", o.revenue.label, "TEST / FIXTURE PAYMENTS ONLY — LIVE PAYMENTS CLOSED");
+  check("revenue label", o.revenue.label, "CONFIRMED BANK TRANSFERS + TEST PAYMENTS — CARD PAYMENTS (PAYSTACK) CLOSED");
   check("open payment flags", o.openPaymentFlags, 1);
 
   section("4. Package create (draft + price; seeded fixtures stay non-sellable; checkout closed)");

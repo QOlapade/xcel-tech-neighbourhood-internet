@@ -21,18 +21,22 @@
 //   GET    /api/admin/payments
 //   POST   /api/admin/payments/:id/reconcile                 { resolution, note } (:id = payment id or audit-<n>)
 //   POST   /api/admin/payments/:id/reverse                   { reason }
+//   POST   /api/admin/payments/:id/confirm-transfer          { amountReceived, note }  bank transfer -> credit
+//   POST   /api/admin/payments/:id/reject-transfer           { note }                  bank transfer -> failed
+//   POST   /api/admin/customers/:id/reset-password           { reason } -> one-time temporary password
+//   POST   /api/admin/devices/release                        { macAddress, reason } -> MAC can move to another account
 //   GET    /api/admin/settings/bandwidth
 //   PUT    /api/admin/settings/bandwidth
 //   GET    /api/admin/reports/usage[?from=&to=]
 //   GET    /api/admin/audit-logs[?action=&actorType=&entityId=&limit=]
-import { inspectCustomer, listCustomers, removeCustomerDevice, requestCustomerDisconnect, setCustomerSuspended } from "./customers.ts";
+import { inspectCustomer, listCustomers, removeCustomerDevice, requestCustomerDisconnect, releaseDeviceMac, resetCustomerPassword, setCustomerSuspended } from "./customers.ts";
 import { listAuditLogs } from "./audit.ts";
 import { withAdmin, type AdminContext } from "./auth.ts";
 import { ensureAdminDevFixtures } from "./dev-seed.ts";
 import { getOverview, getUsageReport } from "./figures.ts";
 import { AdminInputError, isUuid, json, readJsonObject, requireReason } from "./http.ts";
 import { createPackage, listAdminPackages, updatePackage, TARIFF_GATE_NOTE } from "./packages.ts";
-import { listPayments, reconcilePayment, reversePayment } from "./payments.ts";
+import { confirmTransfer, listPayments, reconcilePayment, rejectTransfer, reversePayment } from "./payments.ts";
 import { getBandwidthSettings, updateBandwidthSettings } from "./settings.ts";
 
 export { handleAdminLogin, handleAdminLogout, handleAdminSession, type AdminContext } from "./auth.ts";
@@ -123,18 +127,18 @@ export function handleDisconnectCustomer(request: Request, ctx: AdminContext, cu
 
 export function handleListPackages(request: Request, ctx: AdminContext): Promise<Response> {
   return withAdmin(request, ctx, "read", async () =>
-    json(200, { ok: true, checkoutOpen: false, livePaymentsEnabled: false, gate: TARIFF_GATE_NOTE, packages: await listAdminPackages(ctx.db) }));
+    json(200, { ok: true, gate: TARIFF_GATE_NOTE, packages: await listAdminPackages(ctx.db) }));
 }
 
 export function handleCreatePackage(request: Request, ctx: AdminContext): Promise<Response> {
   return withAdmin(request, ctx, "packages", (s) => guarded(async () =>
-    json(201, { ok: true, package: await createPackage(ctx.db, s.admin.id, await body(request)) })));
+    json(201, { ok: true, package: await createPackage(ctx.db, s.admin.id, await body(request), s.admin.role) })));
 }
 
 export function handleUpdatePackage(request: Request, ctx: AdminContext, packageId: string): Promise<Response> {
   return withAdmin(request, ctx, "packages", (s) => guarded(async () => {
     if (!isUuid(packageId)) return notFound("package");
-    return json(200, { ok: true, package: await updatePackage(ctx.db, s.admin.id, packageId, await body(request)) });
+    return json(200, { ok: true, package: await updatePackage(ctx.db, s.admin.id, packageId, await body(request), s.admin.role) });
   }));
 }
 
@@ -154,6 +158,37 @@ export function handleReversePayment(request: Request, ctx: AdminContext, paymen
     if (!isUuid(paymentId)) return notFound("payment");
     const reason = requireReason(await body(request));
     return json(200, { ok: true, ...(await reversePayment(ctx.db, s.admin.id, paymentId, reason)) });
+  }));
+}
+
+export function handleConfirmTransfer(request: Request, ctx: AdminContext, paymentId: string): Promise<Response> {
+  return withAdmin(request, ctx, "payments", (s) => guarded(async () => {
+    if (!isUuid(paymentId)) return notFound("payment");
+    return json(200, { ok: true, ...(await confirmTransfer(ctx.db, ctx.accessHook ?? null, s.admin.id, paymentId, await body(request))) });
+  }));
+}
+
+export function handleRejectTransfer(request: Request, ctx: AdminContext, paymentId: string): Promise<Response> {
+  return withAdmin(request, ctx, "payments", (s) => guarded(async () => {
+    if (!isUuid(paymentId)) return notFound("payment");
+    return json(200, { ok: true, ...(await rejectTransfer(ctx.db, s.admin.id, paymentId, await body(request))) });
+  }));
+}
+
+export function handleResetCustomerPassword(request: Request, ctx: AdminContext, customerId: string): Promise<Response> {
+  return withAdmin(request, ctx, "customers", (s) => guarded(async () => {
+    if (!isUuid(customerId)) return notFound("customer");
+    const reason = requireReason(await body(request));
+    const out = await resetCustomerPassword(ctx.db, s.admin.id, customerId, reason);
+    return out ? json(200, { ok: true, ...out }) : notFound("customer");
+  }));
+}
+
+export function handleReleaseDeviceMac(request: Request, ctx: AdminContext): Promise<Response> {
+  return withAdmin(request, ctx, "customers", (s) => guarded(async () => {
+    const b = await body(request);
+    const reason = requireReason(b);
+    return json(200, { ok: true, ...(await releaseDeviceMac(ctx.db, s.admin.id, b.macAddress, reason)) });
   }));
 }
 

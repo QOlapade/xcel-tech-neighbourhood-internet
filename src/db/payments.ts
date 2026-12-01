@@ -206,26 +206,7 @@ export async function ingestPaymentWebhook(db: Db, input: WebhookInput, verify: 
         return { ...outcome("rejected_verification", payment.id), rejection };
       }
 
-      await lockCustomer(tx, payment.customer_id);
-      await tx.query(
-        `UPDATE payment_transactions
-            SET status = 'success', verified_status = 'success', verified_amount_minor = $2,
-                verified_currency = $3, verified_at = now(), settled_at = now()
-          WHERE id = $1`, [payment.id, verified.amountMinor, verified.currency]);
-      const [pkg] = await tx.query<Package>("SELECT * FROM packages WHERE id = $1", [payment.package_id]);
-      const [ent] = await tx.query<Entitlement>(
-        `INSERT INTO entitlements
-           (customer_id, source_type, payment_transaction_id, package_id, time_allowance_seconds,
-            data_allowance_bytes, valid_until)
-         VALUES ($1, 'paid', $2, $3, $4, $5, now() + make_interval(secs => $6)) RETURNING *`,
-        [payment.customer_id, payment.id, pkg.id, pkg.time_allowance_seconds, pkg.data_allowance_bytes,
-          pkg.validity_seconds]);
-      await tx.query(
-        `INSERT INTO entitlement_ledger
-           (entitlement_id, customer_id, entry_type, time_seconds_delta, data_bytes_delta, payment_transaction_id, idempotency_key)
-         VALUES ($1, $2, 'credit', $3, $4, $5, $6)`,
-        [ent.id, payment.customer_id, pkg.time_allowance_seconds ?? 0, pkg.data_allowance_bytes ?? 0, payment.id,
-          `credit:payment:${payment.id}`]);
+      const { entitlement: ent, pkg } = await creditVerifiedPaymentTx(tx, payment, verified);
       await finishWebhook(tx, hook.id, "credited", payment.id);
       await writeAudit(tx, {
         actor_type: "payment_webhook", action: "payment.credited", entity_type: "payment_transactions",
@@ -238,6 +219,39 @@ export async function ingestPaymentWebhook(db: Db, input: WebhookInput, verify: 
     await finishWebhook(db, hook.id, "error", null);
     throw err;
   }
+}
+
+// ---- crediting (shared by the Paystack webhook and admin-confirmed bank transfers) --------
+
+/**
+ * Inside the caller's transaction: marks a pending charge 'success' with what was verified,
+ * creates its paid entitlement (validity starts now) and the ledger 'credit' row. The caller
+ * has already checked that `verified` matches the charge exactly. Never issues a trial.
+ */
+export async function creditVerifiedPaymentTx(
+  tx: Queryable, payment: PaymentTransaction, verified: { amountMinor: number; currency: string },
+): Promise<{ entitlement: Entitlement; pkg: Package }> {
+  await lockCustomer(tx, payment.customer_id);
+  await tx.query(
+    `UPDATE payment_transactions
+        SET status = 'success', verified_status = 'success', verified_amount_minor = $2,
+            verified_currency = $3, verified_at = now(), settled_at = now()
+      WHERE id = $1`, [payment.id, verified.amountMinor, verified.currency]);
+  const [pkg] = await tx.query<Package>("SELECT * FROM packages WHERE id = $1", [payment.package_id]);
+  const [entitlement] = await tx.query<Entitlement>(
+    `INSERT INTO entitlements
+       (customer_id, source_type, payment_transaction_id, package_id, time_allowance_seconds,
+        data_allowance_bytes, valid_until)
+     VALUES ($1, 'paid', $2, $3, $4, $5, now() + make_interval(secs => $6)) RETURNING *`,
+    [payment.customer_id, payment.id, pkg.id, pkg.time_allowance_seconds, pkg.data_allowance_bytes,
+      pkg.validity_seconds]);
+  await tx.query(
+    `INSERT INTO entitlement_ledger
+       (entitlement_id, customer_id, entry_type, time_seconds_delta, data_bytes_delta, payment_transaction_id, idempotency_key)
+     VALUES ($1, $2, 'credit', $3, $4, $5, $6)`,
+    [entitlement.id, payment.customer_id, pkg.time_allowance_seconds ?? 0, pkg.data_allowance_bytes ?? 0, payment.id,
+      `credit:payment:${payment.id}`]);
+  return { entitlement, pkg };
 }
 
 // ---- reversal --------------------------------------------------------------------------

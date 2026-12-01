@@ -20,7 +20,7 @@ export type DeviceEventType =
   | "replaced" | "third_device_rejected" | "mac_changed";
 export type PackageType = "time" | "data" | "combined";
 export type PackageApprovalStatus = "fixture" | "draft" | "approved" | "retired";
-export type PaymentProvider = "paystack" | "test_stub";
+export type PaymentProvider = "paystack" | "test_stub" | "bank_transfer";
 export type PaymentMode = "test" | "live";
 export type PaymentKind = "charge" | "reversal";
 export type PaymentStatus = "initialized" | "pending" | "success" | "failed" | "abandoned";
@@ -40,8 +40,15 @@ export type TrialHistoryEvent = "issued" | "started" | "usage_recorded" | "sessi
 
 export interface Customer {
   id: string;
-  phone_e164: string;
+  /** Optional since 0011 (e-mail + password accounts); set for legacy phone + OTP accounts. */
+  phone_e164: string | null;
   phone_verified_at: Date | null;
+  /** Lower-case login e-mail (0011). */
+  email: string | null;
+  password_hash: string | null;
+  password_set_at: Date | null;
+  /** GENERATED: COALESCE(phone_verified_at, password_set_at). The account has a usable identity. */
+  identity_verified_at: Date | null;
   display_name: string | null;
   account_status: AccountStatus;
   trial_status: TrialStatus;
@@ -361,6 +368,8 @@ export interface Tables {
   service_health: ServiceHealth;
   admin_users: AdminUser;
   audit_logs: AuditLog;
+  bank_transfer_confirmations: BankTransferConfirmation;
+  device_mac_bindings: DeviceMacBinding;
 }
 export type TableName = keyof Tables;
 
@@ -369,4 +378,27 @@ export const TABLE_NAMES: readonly TableName[] = [
   "package_rules", "payment_transactions", "payment_webhooks", "entitlements", "entitlement_ledger",
   "trial_cycles", "trial_history", "radius_users", "radius_sessions", "access_points",
   "network_events", "usage_records", "service_health", "admin_users", "audit_logs",
+  "bank_transfer_confirmations", "device_mac_bindings",
 ];
+
+/** 0012: the account that owns a device MAC for good (until an admin releases it). */
+export interface DeviceMacBinding {
+  mac_address: string;
+  customer_id: string;
+  bound_at: Date;
+  released_at: Date | null;
+  released_by_admin_id: string | null;
+  release_reason: string | null;
+}
+
+/** 0011: what the customer said about a bank transfer and the admin's final decision. */
+export interface BankTransferConfirmation {
+  payment_transaction_id: string;
+  payer_name: string | null;
+  customer_note: string | null;
+  decision: "confirmed" | "rejected" | null;
+  decided_by_admin_id: string | null;
+  decided_at: Date | null;
+  admin_note: string | null;
+  created_at: Date;
+}

@@ -2,14 +2,14 @@
 // The database enforces the limit too (trigger + partial unique index on slot); this module
 // turns it into a clean result and records rejected attempts in device_events.
 import type { Db } from "./client.ts";
-import { ContractError, lockCustomer } from "./common.ts";
+import { ContractError, lockCustomer, writeAudit } from "./common.ts";
 import type { RegisteredDevice } from "./types.ts";
 
 export const MAX_ACTIVE_DEVICES = 2;
 
 export type RegisterDeviceResult =
   | { ok: true; device: RegisteredDevice }
-  | { ok: false; reason: "phone_not_verified" | "device_limit_reached" | "mac_already_registered" };
+  | { ok: false; reason: "phone_not_verified" | "device_limit_reached" | "mac_already_registered" | "mac_bound_to_other_account" };
 
 export function registerDevice(
   db: Db,
@@ -17,7 +17,7 @@ export function registerDevice(
 ): Promise<RegisterDeviceResult> {
   return db.transaction(async (tx) => {
     const customer = await lockCustomer(tx, input.customerId);
-    if (!customer.phone_verified_at) return { ok: false, reason: "phone_not_verified" };
+    if (!customer.identity_verified_at) return { ok: false, reason: "phone_not_verified" };
 
     const active = await tx.query<RegisteredDevice>(
       "SELECT * FROM registered_devices WHERE customer_id = $1 AND status = 'active' ORDER BY slot",
@@ -28,6 +28,18 @@ export function registerDevice(
          VALUES ($1, 'third_device_rejected', $2, $3)`,
         [customer.id, input.macAddress, { active_device_ids: active.map((d) => d.id) }]);
       return { ok: false, reason: "device_limit_reached" };
+    }
+
+    // 0012: a MAC belongs for good to the first account that registered it (unless an admin
+    // released it). Another account trying it is refused and the attempt is audited.
+    const [binding] = await tx.query<{ customer_id: string; released_at: Date | null }>(
+      "SELECT customer_id, released_at FROM device_mac_bindings WHERE mac_address = $1", [input.macAddress]);
+    if (binding && binding.customer_id !== customer.id && binding.released_at === null) {
+      await writeAudit(tx, {
+        actor_type: "customer", action: "device.mac_bound_to_other_account", entity_type: "customers", entity_id: customer.id,
+        after_state: { mac_address: input.macAddress, owner_customer_id: binding.customer_id },
+      });
+      return { ok: false, reason: "mac_bound_to_other_account" };
     }
 
     const [macInUse] = await tx.query(

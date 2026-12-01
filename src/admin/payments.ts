@@ -19,6 +19,9 @@ import { formatNaira, formatWat } from "../customer/format.ts";
 import { adminAudit } from "./audit.ts";
 import { FLAG_ACTIONS, REVENUE_LABEL } from "./figures.ts";
 import { AdminInputError } from "./http.ts";
+import { accountLabel } from "../portal/phone.ts";
+import type { AccessAuthorisationHook } from "../payments/access-hook.ts";
+import { BankTransferError, confirmBankTransfer, rejectBankTransfer } from "../payments/bank-transfer.ts";
 
 export const RECONCILE_RESOLUTIONS = ["reviewed_no_credit", "escalated_to_provider", "note_only"] as const;
 export type ReconcileResolution = (typeof RECONCILE_RESOLUTIONS)[number];
@@ -42,11 +45,18 @@ async function flagRows(db: Queryable): Promise<FlagRow[]> {
 }
 
 export async function listPayments(db: Queryable) {
-  const payments = await db.query<PaymentTransaction & { phone_e164: string; package_code: string | null; reversal_id: string | null }>(
-    `SELECT t.*, c.phone_e164, p.code AS package_code,
-            (SELECT r.id FROM payment_transactions r WHERE r.reverses_transaction_id = t.id LIMIT 1) AS reversal_id
+  const payments = await db.query<PaymentTransaction & {
+    phone_e164: string | null; email: string | null; display_name: string | null; package_code: string | null;
+    reversal_id: string | null; payer_name: string | null; customer_note: string | null; decision: string | null;
+    admin_note: string | null;
+  }>(
+    `SELECT t.*, c.phone_e164, c.email, c.display_name, p.code AS package_code,
+            (SELECT r.id FROM payment_transactions r WHERE r.reverses_transaction_id = t.id LIMIT 1) AS reversal_id,
+            b.payer_name, b.customer_note, b.decision, b.admin_note
        FROM payment_transactions t JOIN customers c ON c.id = t.customer_id LEFT JOIN packages p ON p.id = t.package_id
-      ORDER BY t.created_at DESC, t.id LIMIT 300`);
+       LEFT JOIN bank_transfer_confirmations b ON b.payment_transaction_id = t.id
+      ORDER BY (t.provider = 'bank_transfer' AND t.kind = 'charge' AND t.settled_at IS NULL) DESC, t.created_at DESC, t.id
+      LIMIT 300`);
   const flags = await flagRows(db);
   const flagsByPayment = new Map<string, FlagRow[]>();
   for (const f of flags) {
@@ -56,19 +66,25 @@ export async function listPayments(db: Queryable) {
   return {
     ok: true as const,
     label: REVENUE_LABEL,
-    livePaymentsEnabled: false as const,
+    pendingBankTransfers: payments.filter((t) => t.provider === "bank_transfer" && t.kind === "charge" && !t.settled_at).length,
     payments: payments.map((t) => {
       const fl = flagsByPayment.get(t.id) ?? [];
       return {
         id: t.id, kind: t.kind, reference: t.provider_reference, provider: t.provider, mode: t.provider_mode,
-        customerId: t.customer_id, phoneE164: t.phone_e164, packageCode: t.package_code,
+        customerId: t.customer_id, phoneE164: t.phone_e164, email: t.email, customerName: t.display_name,
+        customerLabel: accountLabel(t), packageCode: t.package_code,
         amountMinor: t.amount_minor, amountLabel: formatNaira(t.amount_minor, t.currency), currency: t.currency,
         status: t.status, verifiedStatus: t.verified_status, verifiedAmountMinor: t.verified_amount_minor,
         verifiedCurrency: t.verified_currency, settledAtWat: t.settled_at ? formatWat(t.settled_at) : null,
         createdAtWat: formatWat(t.created_at), reversesTransactionId: t.reverses_transaction_id, reversalId: t.reversal_id,
         flags: fl.map((f) => f.action),
         openFlags: fl.filter((f) => !f.resolution).length,
-        reversible: t.kind === "charge" && t.status === "success" && !t.reversal_id && t.provider_mode === "test",
+        reversible: t.kind === "charge" && t.status === "success" && !t.reversal_id
+          && (t.provider_mode === "test" || t.provider === "bank_transfer"),
+        bankTransfer: t.provider === "bank_transfer" && t.kind === "charge" ? {
+          payerName: t.payer_name, customerNote: t.customer_note, decision: t.decision ?? "pending", adminNote: t.admin_note,
+          awaitingDecision: !t.settled_at,
+        } : null,
       };
     }),
     flags: flags.map((f) => ({
@@ -132,7 +148,9 @@ export async function reconcilePayment(
 export async function reversePayment(db: Db, adminUserId: string, paymentId: string, reason: string) {
   const [charge] = await db.query<PaymentTransaction>("SELECT * FROM payment_transactions WHERE id = $1", [paymentId]);
   if (!charge) throw new AdminInputError("payment_not_found", "payment not found", 404);
-  if (charge.provider_mode !== "test") throw new AdminInputError("live_payments_closed", "live payments are closed", 403);
+  if (charge.provider_mode !== "test" && charge.provider !== "bank_transfer") {
+    throw new AdminInputError("live_payments_closed", "live card payments are closed", 403);
+  }
   try {
     const out = await recordPaymentReversal(db, {
       chargeId: charge.id, reference: `XCEL-REV-${charge.provider_reference}`, reason, adminUserId,
@@ -140,6 +158,7 @@ export async function reversePayment(db: Db, adminUserId: string, paymentId: str
     return {
       reversalId: out.reversal.id, reversalReference: out.reversal.provider_reference, amountMinor: out.reversal.amount_minor,
       revokedEntitlementId: out.revokedEntitlementId, trialStatus: out.trialStatus, providerRefundCalled: false,
+      note: charge.provider === "bank_transfer" ? "Access revoked in the ledger. Send any refund to the customer yourself." : undefined,
       originalChargeModified: false,
     };
   } catch (err) {
@@ -150,5 +169,47 @@ export async function reversePayment(db: Db, adminUserId: string, paymentId: str
     const e = err as { code?: string; constraint?: string };
     if (e?.code === "23505") throw new AdminInputError("already_reversed", "this charge already has a reversal", 409);
     throw err;
+  }
+}
+
+// ---- manual bank transfers -------------------------------------------------------------
+
+/** "1500", "1,500", "₦1,500.00" -> 150000 kobo. */
+export function parseNairaToMinor(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isFinite(raw) && raw > 0 ? Math.round(raw * 100) : null;
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/[₦,\s]/g, "").replace(/^NGN/i, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) return null;
+  const minor = Math.round(Number(cleaned) * 100);
+  return minor > 0 ? minor : null;
+}
+
+function bankError(err: unknown): never {
+  if (err instanceof BankTransferError) throw new AdminInputError(err.code, err.message, err.status);
+  throw err;
+}
+
+/** Body { amountReceived: "1500" (naira, as seen in the bank), note }. */
+export async function confirmTransfer(
+  db: Db, accessHook: AccessAuthorisationHook | null, adminUserId: string, paymentId: string, body: Record<string, unknown>,
+) {
+  const note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : "";
+  if (!note) throw new AdminInputError("reason_required", '"note" is required (e.g. "Seen in GTBank app 14:05, sender A. Obi")');
+  const amountReceivedMinor = parseNairaToMinor(body.amountReceived);
+  if (amountReceivedMinor === null) throw new AdminInputError("invalid_field", '"amountReceived" must be the naira amount you received, e.g. 1500');
+  try {
+    return await confirmBankTransfer(db, accessHook, { paymentId, adminUserId, note, amountReceivedMinor });
+  } catch (err) {
+    bankError(err);
+  }
+}
+
+export async function rejectTransfer(db: Db, adminUserId: string, paymentId: string, body: Record<string, unknown>) {
+  const note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : "";
+  if (!note) throw new AdminInputError("reason_required", '"note" is required (the customer sees it)');
+  try {
+    return await rejectBankTransfer(db, { paymentId, adminUserId, note });
+  } catch (err) {
+    bankError(err);
   }
 }
